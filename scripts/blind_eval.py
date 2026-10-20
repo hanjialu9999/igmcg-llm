@@ -12,13 +12,20 @@ from pathlib import Path
 LETTERS = "ABCD"
 
 
+def sample_name(s):
+    """盲评里的模型名：controller=off 的样本记作 <模型>off。"""
+    return s["model"] if s["controller"] == "on" else s["model"] + "off"
+
+
 def build_items(gen, models, seed=20261019):
-    """返回 (items 文本列表, key dict, 揭盲 full 文本列表)；只取 controller=on。"""
+    """返回 (items 文本列表, key dict, 揭盲 full 文本列表)；缺省取 controller=on，
+    模型名加 off 后缀（如 r58off）取该模型 controller=off 的样本。"""
     keep = set(models)
     by = collections.defaultdict(dict)
     for s in gen["samples"]:
-        if s["controller"] == "on" and s["model"] in keep:
-            by[(s["setting"], s["seed"], s["prompt"])][s["model"]] = s["cont"]
+        name = sample_name(s)
+        if name in keep:
+            by[(s["setting"], s["seed"], s["prompt"])][name] = s["cont"]
     prompts = gen["prompts"]
     rng = random.Random(seed)
     items, key, full = [], {}, []
@@ -173,9 +180,8 @@ def mark(gen_path, key_path, judges, out_path, header=None):
         {m for k in key.values() for m in k["order"]}
     )  # 以 key 里的盲评模型为准
     cont = {
-        (s["setting"], s["seed"], s["prompt"], s["model"]): s["cont"]
+        (s["setting"], s["seed"], s["prompt"], sample_name(s)): s["cont"]
         for s in g["samples"]
-        if s["controller"] == "on"
     }
     voted = [
         (name, parse_judge(Path(p).read_text(encoding="utf-8").splitlines()))

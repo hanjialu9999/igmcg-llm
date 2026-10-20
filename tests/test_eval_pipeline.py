@@ -61,6 +61,12 @@ def test_plan_gen_max_length():
     assert "--max-length" not in eval_pipeline.plan(ns())["gen_cmd"]
 
 
+def test_plan_blind_off():
+    assert eval_pipeline.plan(ns(blind_off=["r55"]))["blind_models"] == ["r45", "r47", "r55", "r55off"]
+    pl = eval_pipeline.plan(ns(blind_off=["r55", "r47"]))
+    assert pl["blind_models"] == ["r47", "r55", "r55off", "r47off"]
+
+
 def test_plan_drops_base_when_five():
     pl = eval_pipeline.plan(ns(models=["r55", "r54", "r56"], compare=["r47"]))
     assert pl["blind_models"] == ["r47", "r55", "r54", "r56"]

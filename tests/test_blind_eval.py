@@ -45,6 +45,15 @@ def test_make_counts_and_off(tmp_path):
     assert "|off|" not in gen_all and gen_all.startswith("#1 ")
 
 
+def test_make_off_model(tmp_path):
+    # 模型名加 off 后缀取 controller=off 样本（eval_pipeline --blind-off）
+    fake_gen(tmp_path / "gen.json")
+    items, key, full = blind_eval.make(tmp_path / "gen.json", tmp_path, "_o", ["r55", "r55off"])
+    assert len(items) == 8
+    txt = "\n".join(items)
+    assert "r55|on|" in txt and "r55|off|" in txt and "r47|" not in txt
+
+
 def test_make_deterministic(tmp_path):
     fake_gen(tmp_path / "gen.json")
     blind_eval.make(tmp_path / "gen.json", tmp_path, "_a", MODELS)

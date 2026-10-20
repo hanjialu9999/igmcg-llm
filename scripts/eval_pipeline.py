@@ -76,8 +76,10 @@ def plan(a):
         gen_cmd += ["--max-length", str(gen_len)]
     # 改了续写长度时 gen_cmp 不带入基线样本，盲评也不放基线
     models = ([] if gen_len is not None else [BASE]) + cmp_ + new
+    # --blind-off r58：把 r58 的 controller=off 样本当作模型 r58off 一起盲评（超 4 个先去基线）
+    models += [m + "off" for m in getattr(a, "blind_off", None) or []]
     if len(models) > 4:
-        models = cmp_ + new
+        models = [m for m in models if m != BASE]
     if len(models) > 4:
         raise SystemExit(f"盲评模型超过 4 个（去掉 {BASE} 后仍超）：{models}")
     evals = [(n, fn, argv) for n in new for fn, argv in eval_jobs(n)]
@@ -102,6 +104,10 @@ def main(argv=None):
     ap.add_argument("--gen-out", help="gen.json 输出路径")
     ap.add_argument(
         "--gen-max-length", type=int, help="传给 gen_cmp 的 --max-length；给了就不放基线"
+    )
+    ap.add_argument(
+        "--blind-off", action="append", default=[],
+        help="把该模型 controller=off 的样本作为 <模型>off 加进盲评，可多次",
     )
     ap.add_argument("--skip-eval", action="store_true")
     ap.add_argument("--force", action="store_true", help="已有输出也重跑")
