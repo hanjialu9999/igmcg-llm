@@ -264,6 +264,8 @@ class ModelConfig:
     controller_chunk_scan: bool = False  # ④（10-05）：Controller GDN 改教科书 delta rule + C=16 分块（GatedDeltaNet chunk_wy）；False=旧 for-loop
     controller_gate: bool = False  # 10-20 R59：每位置一个总门 g=sigmoid(w·第0层输出+b)，乘到三路信号；direction 改加在第 1 层输入
     controller_gate_cost: float = 0.37  # 10-20 R60：门成本罚里 Controller 的单价（占整步算力比，实测 r58 交替 265ms/步 vs 无控制器 205ms → 0.37）；λ 在 training.gate_cost_lambda
+    controller_gate_hard: bool = False  # 10-20 R61：门改硬开关（前向 0/1；训练 Gumbel-sigmoid 采样 + 直通梯度，评测 z>0 定开关；关时记忆列 logits −30）；须 controller_gate
+    controller_signal_norm: bool = False  # 10-20 R61：信号定模长——direction、FiLM γ/β 逐位置 RMS 归一后乘可学标量（init 0.1），堵住 r59「门调小、信号放大」的尺度简并
 
     # n-gram
     ngram_fusion: bool = False
@@ -456,6 +458,8 @@ class ModelConfig:
             controller_causal_memory=bool(mc.get('controller_causal_memory', False)),
             controller_gate=bool(mc.get('controller_gate', False)),
             controller_gate_cost=float(mc.get('controller_gate_cost', 0.37)),
+            controller_gate_hard=bool(mc.get('controller_gate_hard', False)),
+            controller_signal_norm=bool(mc.get('controller_signal_norm', False)),
             ngram_fusion=mc.get('ngram_fusion', False),
             ngram_gate_scale=float(mc.get('ngram_gate_scale', 1.0)),
             igmcg=bool(mc.get('igmcg', False)),

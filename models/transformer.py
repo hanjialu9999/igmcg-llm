@@ -735,7 +735,9 @@ class TransformerModel(nn.Module):
                    controller_chunk_scan: bool = False,
                    controller_causal_memory: bool = False,
                    controller_gate: bool = False,
-                   controller_gate_cost: float = 0.37):
+                   controller_gate_cost: float = 0.37,
+                   controller_gate_hard: bool = False,
+                   controller_signal_norm: bool = False):
         super(TransformerModel, self).__init__()
 
         self.vocab_size = vocab_size
@@ -1077,6 +1079,16 @@ class TransformerModel(nn.Module):
             if self.memory_enabled or any(getattr(b, 'ssm_as_memory_enabled', False) for b in self.blocks):
                 raise ValueError("controller_gate 暂不支持与 MemoryBank / ssm_as_memory 同用（记忆列偏置会盖到别的记忆）")
             self.controller_gate_proj = nn.Linear(embedding_dim, 1)
+        # 10-20 R61：硬开关（前向 0/1，训练 Gumbel-sigmoid 直通，评测 z>0）；成本仍按概率 p=sigmoid(z) 罚
+        self.controller_gate_hard = self.controller_gate_enabled and bool(controller_gate_hard)
+        if bool(controller_gate_hard) and not self.controller_gate_enabled:
+            raise ValueError("controller_gate_hard 需要 controller_gate=True")
+        # 10-20 R61：信号定模长——direction、FiLM γ/β 逐位置 RMS 归一后乘 exp(可学对数标量)，init 0.1；
+        # 每位置的强弱只能靠门调，不能靠缩放信号（r59 门 0.017 × 信号 ×13 的尺度简并）
+        self.controller_signal_norm = self.controller_enabled and bool(controller_signal_norm)
+        if self.controller_signal_norm:
+            self.ctrl_dir_log_scale = nn.Parameter(torch.tensor(math.log(0.1)))
+            self.ctrl_film_log_scale = nn.Parameter(torch.full((num_layers, 2), math.log(0.1)))
         # 10-20 R60：门成本登记表——gate_costs[名]=单价（占整步算力比），前向时各门把门值写进
         # _gate_values[名]，gate_cost_loss() 求 Σ 单价·mean(g)。新门只需在这两处登记。
         self.gate_costs: Dict[str, float] = {}
@@ -1255,6 +1267,8 @@ class TransformerModel(nn.Module):
             controller_causal_memory=cfg.controller_causal_memory,
             controller_gate=cfg.controller_gate,
             controller_gate_cost=cfg.controller_gate_cost,
+            controller_gate_hard=cfg.controller_gate_hard,
+            controller_signal_norm=cfg.controller_signal_norm,
         )
 
     def set_enhancements_active(self, spec):
@@ -1373,6 +1387,12 @@ class TransformerModel(nn.Module):
                 term = cost * g.float().mean()
                 total = term if total is None else total + term
         return total
+
+    @staticmethod
+    def _ctrl_sig_norm(t: torch.Tensor, log_scale: torch.Tensor) -> torch.Tensor:
+        """R61 信号定模长：末维 RMS 归一后乘 exp(log_scale)。"""
+        inv = torch.rsqrt(t.float().pow(2).mean(-1, keepdim=True) + 1e-6).to(t.dtype)
+        return t * inv * log_scale.exp().to(t.dtype)
 
     def gate_means(self) -> Dict[str, torch.Tensor]:
         """本次前向各门的平均门值（detach，0 维张量；取数时才同步）。"""
@@ -1552,6 +1572,14 @@ class TransformerModel(nn.Module):
         # 必须在 _init_weights 之后调用（Controller 子模块也已被通用 N(0,0.02) 覆盖）
         if self.controller_enabled:
             self.controller._apply_neutral_inits()
+            # R61 定模长：零初始化的信号归一后梯度 ~1/√eps 会吃满梯度裁剪，改回 N(0,0.02)；起步强度由 log_scale 定
+            if getattr(self, 'controller_signal_norm', False):
+                c = self.controller
+                projs = [p for p in getattr(c, 'film_projs', []) if isinstance(p, nn.Linear)]
+                if getattr(c, 'use_direction', False):
+                    projs.append(c.direction_proj)
+                for p in projs:
+                    nn.init.normal_(p.weight, std=0.02)
 
     def tie_weights(self):
         """重新绑定 output_head 和 embedding 的权重（在 .to(device) 后调用以确保共享生效）。"""
@@ -1675,6 +1703,8 @@ class TransformerModel(nn.Module):
             # controller_direction_causal 下已是逐位置 (B,T,D)
             if ctrl_direction is not None and ctrl_direction.dim() == 2:
                 ctrl_direction = ctrl_direction.unsqueeze(1)
+            if ctrl_direction is not None and self.controller_signal_norm:
+                ctrl_direction = self._ctrl_sig_norm(ctrl_direction, self.ctrl_dir_log_scale)
             # R59 门控：direction 推迟到第 0 层之后（×g）加，见下方循环
             if ctrl_direction is not None and not self.controller_gate_enabled:
                 x = x + ctrl_direction
@@ -1753,14 +1783,27 @@ class TransformerModel(nn.Module):
             if ctrl_gate_pending and i == 1:
                 ctrl_gate_pending = False
                 z = self.controller_gate_proj(x)
-                ctrl_g = torch.sigmoid(z)
+                p_gate = torch.sigmoid(z)
+                log_g = torch.nn.functional.logsigmoid(z)
+                if self.controller_gate_hard:
+                    # R61：训练 Gumbel-sigmoid 采样，评测确定性 z>0；前向 0/1，反向走 sigmoid 梯度（直通）
+                    if self.training:
+                        u = torch.rand_like(z).clamp_(1e-6, 1.0 - 1e-6)
+                        s = torch.sigmoid(z + torch.log(u) - torch.log1p(-u))
+                    else:
+                        s = p_gate
+                    h = (s > 0.5).to(z.dtype)
+                    ctrl_g = h + (s - s.detach())  # 括号保证前向严格 0/1
+                    log_g = (h - 1.0) * 30.0 + (log_g - log_g.detach())  # 开 0 / 关 −30，梯度同软门
+                else:
+                    ctrl_g = p_gate
                 self._ctrl_gate_last = ctrl_g
-                self._gate_values['controller'] = ctrl_g
+                self._gate_values['controller'] = p_gate  # 成本按开门概率罚（硬开关时也是）
                 if ctrl_direction is not None:
                     x = x + ctrl_g * ctrl_direction
                 if ctrl_mem_kv is not None:
                     # 第 3 项 = 记忆列 logits 偏置 log g（MemoryBank.inject_memory 的 mem_logit_bias）
-                    ctrl_mem_kv = (ctrl_mem_kv[0], ctrl_mem_kv[1], torch.nn.functional.logsigmoid(z))
+                    ctrl_mem_kv = (ctrl_mem_kv[0], ctrl_mem_kv[1], log_g)
             if (not self.training) and getattr(self, '_pruned_layers', None) and i in self._pruned_layers:
                 presents.append(block_states[i])
                 # pruned 层输出 = 输入（x 不变），作为下一层路由候选保留
@@ -1785,6 +1828,9 @@ class TransformerModel(nn.Module):
             # ctrl_film[i] 为 (gamma, beta) 元组或 None（layer 0 / 未启用）。
             if ctrl_film is not None and i > 0 and ctrl_film[i] is not None:
                 gamma_c, beta_c = ctrl_film[i]  # 各 (B, T, D)
+                if self.controller_signal_norm:  # R61 定模长
+                    gamma_c = self._ctrl_sig_norm(gamma_c, self.ctrl_film_log_scale[i, 0])
+                    beta_c = self._ctrl_sig_norm(beta_c, self.ctrl_film_log_scale[i, 1])
                 gamma_c = torch.tanh(gamma_c)
                 if ctrl_g is not None:  # R59 门控
                     gamma_c, beta_c = ctrl_g * gamma_c, ctrl_g * beta_c
