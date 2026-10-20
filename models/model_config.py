@@ -262,6 +262,8 @@ class ModelConfig:
     controller_direction_causal: bool = False  # H1 修复（10-05）：direction 改逐位置前缀均值 (B,T,D)；False=旧整段均值
     controller_causal_memory: bool = False  # H2 修复（10-05）：Controller mem_kv 逐位置读 S_t (B,T,M,·)；False=旧整段末态
     controller_chunk_scan: bool = False  # ④（10-05）：Controller GDN 改教科书 delta rule + C=16 分块（GatedDeltaNet chunk_wy）；False=旧 for-loop
+    controller_gate: bool = False  # 10-20 R59：每位置一个总门 g=sigmoid(w·第0层输出+b)，乘到三路信号；direction 改加在第 1 层输入
+    controller_gate_cost: float = 0.37  # 10-20 R60：门成本罚里 Controller 的单价（占整步算力比，实测 r58 交替 265ms/步 vs 无控制器 205ms → 0.37）；λ 在 training.gate_cost_lambda
 
     # n-gram
     ngram_fusion: bool = False
@@ -452,6 +454,8 @@ class ModelConfig:
             controller_direction_causal=bool(mc.get('controller_direction_causal', False)),
             controller_chunk_scan=bool(mc.get('controller_chunk_scan', False)),
             controller_causal_memory=bool(mc.get('controller_causal_memory', False)),
+            controller_gate=bool(mc.get('controller_gate', False)),
+            controller_gate_cost=float(mc.get('controller_gate_cost', 0.37)),
             ngram_fusion=mc.get('ngram_fusion', False),
             ngram_gate_scale=float(mc.get('ngram_gate_scale', 1.0)),
             igmcg=bool(mc.get('igmcg', False)),

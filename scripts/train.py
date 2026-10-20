@@ -163,7 +163,7 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
                  enhancement_schedule=None, complexity_lambda=0.0,
                  complexity_budget=None,                  curriculum_anneal=None,
                  global_step=0, curriculum_total_steps=1,
-                 igmcg_sel_prob=0.0,
+                 igmcg_sel_prob=0.0, gate_cost_lambda=0.0,
                  skip_batches=0, checkpoint_dir=None, checkpoint_percents=(),
                  checkpoint_meta=None, initial_eff_step=0,
                  controller_active=True, use_foreach_norm_clip=False, lr_total_eff=None):
@@ -189,6 +189,7 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
     model.train()
     loss_sum = 0.0  # 初始 float，首次 += loss.detach() 后自动提升为 GPU 张量，仅打印时 .item() 同步
     loss_count = 0
+    gate_sum, gate_count = 0.0, 0  # R60：门控轮次的平均门值（同 loss_sum 只在打印时同步）
     t_start = time.time()
     tokens_total = 0
 
@@ -327,9 +328,16 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
                 loss = loss + complexity_lambda * over
             else:
                 loss = loss + complexity_lambda * comp
+        # 10-20 R60：门成本罚 λ·Σ 单价·mean(g)（model.gate_cost_loss）。只进反向、不进显示的 loss，
+        # 训练 loss 仍与不罚的轮次可比；本步没有门（Controller 关步）时为 None。
+        _gc = model.gate_cost_loss() if gate_cost_lambda > 0 and hasattr(model, 'gate_cost_loss') else None
+        _gm = model.gate_means() if hasattr(model, 'gate_means') else {}
+        if _gm:
+            gate_sum = gate_sum + sum(_gm.values()) / len(_gm)
+            gate_count += 1
 
         # Scale loss for gradient accumulation, then backward
-        scaled = loss / grad_accum_steps
+        scaled = (loss if _gc is None else loss + gate_cost_lambda * _gc) / grad_accum_steps
         if scaler is not None:
             scaler.scale(scaled).backward()
         else:
@@ -352,9 +360,11 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
             elapsed = time.time() - t_start
             tps = tokens_total / elapsed if elapsed > 0 else 0.0
             if progress is not None:
-                progress.set_postfix(loss=f"{avg:.4f}",
-                                     lr=f"{optimizer.param_groups[0]['lr']:.6f}",
-                                     tok_s=f"{tps:.0f}")
+                _pf = dict(loss=f"{avg:.4f}", lr=f"{optimizer.param_groups[0]['lr']:.6f}",
+                           tok_s=f"{tps:.0f}")
+                if gate_count:
+                    _pf['g'] = f"{(gate_sum / gate_count).item():.3f}"  # 门控轮次：累计平均门值
+                progress.set_postfix(**_pf)
             else:
                 print(f"Epoch {epoch} | Batch {actual_idx + 1}/{total_steps} | "
                       f"Loss: {avg:.4f} | LR: {optimizer.param_groups[0]['lr']:.6f} | "
@@ -863,6 +873,7 @@ def main(config_path='configs/pretrain.yaml', resume=False):
             complexity_budget=config['training'].get('complexity_budget', None),
             curriculum_anneal=curriculum_anneal,
             igmcg_sel_prob=float(config['training'].get('igmcg_sel_prob', 0.0)),
+            gate_cost_lambda=float(config['training'].get('gate_cost_lambda', 0.0)),
             global_step=global_step,
             curriculum_total_steps=total_steps_all,
             # Step 级 checkpoint：在指定进度保存，支持全量训练中断续训

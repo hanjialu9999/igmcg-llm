@@ -232,6 +232,12 @@ class MemoryBank(nn.Module):
         """
         mem_cols = mk.size(-2)
         positional = mk.dim() == 4
+        # R59 Controller 门控：meta['mem_logit_bias'] (B,Tq,1) = log g，逐查询加到全部记忆列 logits。
+        # 先剥出来，其余键照旧（只剩它时 meta 视为 None，不改变旧的 meta 分支行为）。
+        lgb = None
+        if meta is not None and 'mem_logit_bias' in meta:
+            lgb = meta['mem_logit_bias'].unsqueeze(1)  # (B,1,Tq,1)
+            meta = {kk: vv for kk, vv in meta.items() if kk != 'mem_logit_bias'} or None
         if positional:
             # H2 controller_causal_memory（10-05）：逐位置记忆 mk/mv (B,Tq,M,D)，query t 只读自己那 M 槽。
             # SDPA 的 K/V 各行共享，于是记忆列 K 置 0，q·mk/√D 放进 mem_bias 加到 scores；
@@ -271,6 +277,8 @@ class MemoryBank(nn.Module):
         else:
             mem_bias = None
 
+        if lgb is not None:
+            mem_bias = lgb.expand(-1, q.size(1), -1, mem_cols) if mem_bias is None else mem_bias + lgb
         if positional:
             B, H, Tkv, Dv = v.shape
             mem_bias = raw if mem_bias is None else raw + mem_bias

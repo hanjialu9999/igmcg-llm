@@ -349,13 +349,15 @@ class TransformerBlock(nn.Module):
         # 拼到末尾（记忆段在前 + Controller 段在后），attention 一次检索两源。
         # controller_mem_kv = (mk, mv) 各 (B, M_ctrl, head_dim)；meta 沿用 MemoryBank 的。
         if controller_mem_kv is not None:
-            mk_c, mv_c = controller_mem_kv
+            mk_c, mv_c = controller_mem_kv[0], controller_mem_kv[1]
+            # R59 门控：可选第 3 项 = 记忆列 logits 偏置 log g (B,T,1)（模型构造时已禁止与 MemoryBank 同用）
+            lg_c = controller_mem_kv[2] if len(controller_mem_kv) > 2 else None
             if mem_kv is not None:
                 mk, mv, meta = mem_kv
                 # DML 约束：cat 空 tensor dim=0 报错；此处 mk/mv 非空（MemoryBank 有槽），安全
                 mem_kv = (_cat_mem(mk, mk_c), _cat_mem(mv, mv_c), meta)
             else:
-                mem_kv = (mk_c, mv_c, None)
+                mem_kv = (mk_c, mv_c, None if lg_c is None else {'mem_logit_bias': lg_c})
         ckpt = self.training and self.gradient_checkpointing
         # 第十三轮：动态残差门控 highway_gate 优先于静态 residual_gate
         # highway_gate: gate = sigmoid(W·x + b)，逐 token 动态（init b=3 → sigmoid≈0.95）
@@ -727,7 +729,9 @@ class TransformerModel(nn.Module):
                    controller_memory_compress: bool = True,
                    controller_direction_causal: bool = False,
                    controller_chunk_scan: bool = False,
-                   controller_causal_memory: bool = False):
+                   controller_causal_memory: bool = False,
+                   controller_gate: bool = False,
+                   controller_gate_cost: float = 0.37):
         super(TransformerModel, self).__init__()
 
         self.vocab_size = vocab_size
@@ -1057,6 +1061,24 @@ class TransformerModel(nn.Module):
                 direction_causal=controller_direction_causal,
                 chunk_scan=controller_chunk_scan,
                 causal_memory=controller_causal_memory)
+        # 10-20 R59：Controller 门控——主干第 0 层输出逐位置算一个总门 g∈(0,1)，三路信号共用：
+        # direction 改加在第 1 层输入（×g）、FiLM（i>0）γ/β ×g、mem_kv（i>0）记忆列 logits + log g。
+        # 第 0 层的记忆列不受门控（门还没算出来）。init w=0、b=0 → g=0.5。
+        # _ctrl_gate_last 存最近一次门值 (B,T,1)（带梯度，成本罚 / 统计用）。
+        self.controller_gate_enabled = self.controller_enabled and bool(controller_gate)
+        self._ctrl_gate_last: Optional[torch.Tensor] = None
+        if self.controller_gate_enabled:
+            if num_layers < 2:
+                raise ValueError("controller_gate 需要 num_layers ≥ 2（门由第 0 层输出算，作用于第 1 层起）")
+            if self.memory_enabled or any(getattr(b, 'ssm_as_memory_enabled', False) for b in self.blocks):
+                raise ValueError("controller_gate 暂不支持与 MemoryBank / ssm_as_memory 同用（记忆列偏置会盖到别的记忆）")
+            self.controller_gate_proj = nn.Linear(embedding_dim, 1)
+        # 10-20 R60：门成本登记表——gate_costs[名]=单价（占整步算力比），前向时各门把门值写进
+        # _gate_values[名]，gate_cost_loss() 求 Σ 单价·mean(g)。新门只需在这两处登记。
+        self.gate_costs: Dict[str, float] = {}
+        if self.controller_gate_enabled:
+            self.gate_costs['controller'] = float(controller_gate_cost)
+        self._gate_values: Dict[str, torch.Tensor] = {}
         # 权重初始化（_init_weights 遍历所有 Linear 用 N(0,0.02)，再对 SSM 调 proper_init 覆盖）
         self._init_weights()
         # 专用初始化必须在 _init_weights 之后重新应用（否则被通用 N(0,0.02)/zeros 覆盖）：
@@ -1227,6 +1249,8 @@ class TransformerModel(nn.Module):
             controller_direction_causal=cfg.controller_direction_causal,
             controller_chunk_scan=cfg.controller_chunk_scan,
             controller_causal_memory=cfg.controller_causal_memory,
+            controller_gate=cfg.controller_gate,
+            controller_gate_cost=cfg.controller_gate_cost,
         )
 
     def set_enhancements_active(self, spec):
@@ -1332,6 +1356,38 @@ class TransformerModel(nn.Module):
                                          device=total.device)
         return total
 
+    def gate_cost_loss(self) -> Optional[torch.Tensor]:
+        """10-20 R60：门成本罚 Σ_名 gate_costs[名]·mean(g)，g 为本次前向登记的门值（带梯度）。
+
+        与 compute_complexity（结构成本，和输入无关）分开：这里随输入变，只罚本步真正跑了的门；
+        本步没有门登记（门控关 / 交替训练的 Controller 关步）返回 None。
+        """
+        total: Optional[torch.Tensor] = None
+        for name, g in self._gate_values.items():
+            cost = self.gate_costs.get(name, 0.0)
+            if cost > 0:
+                term = cost * g.float().mean()
+                total = term if total is None else total + term
+        return total
+
+    def gate_means(self) -> Dict[str, torch.Tensor]:
+        """本次前向各门的平均门值（detach，0 维张量；取数时才同步）。"""
+        return {k: v.detach().float().mean() for k, v in self._gate_values.items()}
+
+    def set_kv_window_trim(self, on: bool = True) -> int:
+        """10-20：增量解码时滑窗注意力层的 KV cache 只留最近 window 个 token（输出不变，省内存和掩码 /
+        ALiBi 计算）。缓存长度不再等于已处理 token 数，RoPE / Controller 的绝对位置改由 _kv_abs_pos 计数。
+        返回实际会裁的层数（全局层、MLA、rel_bias、retrieval_full 层不裁）。"""
+        on = bool(on)
+        n = 0
+        for m in self.modules():
+            if isinstance(m, SlidingWindowCausalSelfAttention):
+                m.kv_window_trim = on
+                n += int(on and m.window > 0 and not m.retrieval_full and not m.rel_bias
+                         and not m.mla_kv_enabled)
+        self._kv_window_trim = on
+        return n
+
     def max_complexity(self) -> float:
         """阶段8.2：结构复杂度的理论上限（所有层全保留、窗口取最大、含记忆），用作
         hinge 预算约束的归一化分母。纯 Python 标量，无张量、不参与反向。"""
@@ -1399,6 +1455,10 @@ class TransformerModel(nn.Module):
         覆盖，导致弱注入设计意图失效（cross_router.bias 由 -3→0，sigmoid 由 0.05→0.5）。
         此方法在 _init_weights 之后调用，恢复专用初始化。
         """
+        # R59 controller_gate_proj: weight=0, bias=0 → g=0.5
+        if getattr(self, 'controller_gate_enabled', False):
+            nn.init.zeros_(self.controller_gate_proj.weight)
+            nn.init.zeros_(self.controller_gate_proj.bias)
         # cross_ssm_proj.weight=0（弱注入，开始时不影响模型）
         if self.cross_ssm_transfer and hasattr(self, 'cross_ssm_proj'):
             nn.init.zeros_(self.cross_ssm_proj.weight)
@@ -1603,8 +1663,14 @@ class TransformerModel(nn.Module):
             ctrl_direction = ctrl_signals.direction
             # ③ 生成方向偏置加到 embedding 输出（init=0 中性）：旧版 (B,D) broadcast over T；
             # controller_direction_causal 下已是逐位置 (B,T,D)
-            if ctrl_direction is not None:
-                x = x + (ctrl_direction if ctrl_direction.dim() == 3 else ctrl_direction.unsqueeze(1))
+            if ctrl_direction is not None and ctrl_direction.dim() == 2:
+                ctrl_direction = ctrl_direction.unsqueeze(1)
+            # R59 门控：direction 推迟到第 0 层之后（×g）加，见下方循环
+            if ctrl_direction is not None and not self.controller_gate_enabled:
+                x = x + ctrl_direction
+        ctrl_gate_pending = self.controller_gate_enabled and self.controller_enabled and self._rt_controller
+        self._ctrl_gate_last = None
+        self._gate_values = {}
 
         # 第十一轮：跨层稀疏路由——收集每层输出供后续层 top-k 路由（残差注入）。
         # 仅 cross_layer_routing=True 且 num_layers>1 时启用（cross_router 已在 __init__ 创建）。
@@ -1671,7 +1737,20 @@ class TransformerModel(nn.Module):
         else:
             self._moe_load_balance_loss = None
             self._moe_z_loss = None
+        ctrl_g: Optional[torch.Tensor] = None
         for i, block in enumerate(self.blocks):
+            # R59：第 0 层输出算总门 g (B,T,1)；direction ×g 加到第 1 层输入，之后各层 FiLM / mem_kv 共用 g
+            if ctrl_gate_pending and i == 1:
+                ctrl_gate_pending = False
+                z = self.controller_gate_proj(x)
+                ctrl_g = torch.sigmoid(z)
+                self._ctrl_gate_last = ctrl_g
+                self._gate_values['controller'] = ctrl_g
+                if ctrl_direction is not None:
+                    x = x + ctrl_g * ctrl_direction
+                if ctrl_mem_kv is not None:
+                    # 第 3 项 = 记忆列 logits 偏置 log g（MemoryBank.inject_memory 的 mem_logit_bias）
+                    ctrl_mem_kv = (ctrl_mem_kv[0], ctrl_mem_kv[1], torch.nn.functional.logsigmoid(z))
             if (not self.training) and getattr(self, '_pruned_layers', None) and i in self._pruned_layers:
                 presents.append(block_states[i])
                 # pruned 层输出 = 输入（x 不变），作为下一层路由候选保留
@@ -1697,6 +1776,8 @@ class TransformerModel(nn.Module):
             if ctrl_film is not None and i > 0 and ctrl_film[i] is not None:
                 gamma_c, beta_c = ctrl_film[i]  # 各 (B, T, D)
                 gamma_c = torch.tanh(gamma_c)
+                if ctrl_g is not None:  # R59 门控
+                    gamma_c, beta_c = ctrl_g * gamma_c, ctrl_g * beta_c
                 x = x * (1.0 + gamma_c) + beta_c
             # 第十四轮：输入全局高速公路——embedding 输出 x0 经门控注入当前层
             # gate=sigmoid(W·x+b)，init b=-3 → sigmoid≈0.05（弱注入，训练中自决）
