@@ -1,0 +1,215 @@
+{
+  "meta": {
+    "config": "configs/config_train_8k_r59.yaml",
+    "model": "checkpoints_train_8k_r59/final_model.pt",
+    "controller": [
+      "on",
+      "off"
+    ],
+    "window": 64,
+    "buckets": [
+      64,
+      128
+    ],
+    "val_sequences": 600,
+    "batch_size": 6,
+    "device": "cpu",
+    "pad_idx": 0,
+    "gate_hist": true,
+    "elapsed_s": 150.0
+  },
+  "results": {
+    "on": {
+      "all": {
+        "loss": 4.015178,
+        "tokens": 153600,
+        "gate": 0.015689
+      },
+      "pos": {
+        "0-63": {
+          "loss": 4.155474,
+          "tokens": 38400,
+          "gate": 0.0156
+        },
+        "64-127": {
+          "loss": 3.979872,
+          "tokens": 38400,
+          "gate": 0.015764
+        },
+        "128+": {
+          "loss": 3.962682,
+          "tokens": 76800,
+          "gate": 0.015695
+        }
+      },
+      "dist": {
+        "new": {
+          "loss": 4.640334,
+          "tokens": 86046,
+          "gate": 0.016066
+        },
+        "near": {
+          "loss": 2.997663,
+          "tokens": 52390,
+          "gate": 0.015078
+        },
+        "far": {
+          "loss": 3.983223,
+          "tokens": 15164,
+          "gate": 0.015659
+        }
+      },
+      "cls": {
+        "cjk": {
+          "loss": 4.351596,
+          "tokens": 125643,
+          "gate": 0.016295
+        },
+        "latin": {
+          "loss": 2.654642,
+          "tokens": 6727,
+          "gate": 0.015217
+        },
+        "digit": {
+          "loss": 3.076057,
+          "tokens": 3874,
+          "gate": 0.012838
+        },
+        "space": {
+          "loss": 0.0,
+          "tokens": 0,
+          "gate": 0.0
+        },
+        "punct": {
+          "loss": 2.305403,
+          "tokens": 16279,
+          "gate": 0.012291
+        },
+        "other": {
+          "loss": 2.488063,
+          "tokens": 1077,
+          "gate": 0.009529
+        }
+      },
+      "gate_hist": {
+        "0-0.1": 153393,
+        "0.1-0.2": 205,
+        "0.2-0.3": 1,
+        "0.3-0.4": 1,
+        "0.4-0.5": 0,
+        "0.5-0.6": 0,
+        "0.6-0.7": 0,
+        "0.7-0.8": 0,
+        "0.8-0.9": 0,
+        "0.9-1.0": 0
+      }
+    },
+    "off": {
+      "all": {
+        "loss": 4.022749,
+        "tokens": 153600
+      },
+      "pos": {
+        "0-63": {
+          "loss": 4.170194,
+          "tokens": 38400
+        },
+        "64-127": {
+          "loss": 3.983909,
+          "tokens": 38400
+        },
+        "128+": {
+          "loss": 3.968447,
+          "tokens": 76800
+        }
+      },
+      "dist": {
+        "new": {
+          "loss": 4.652867,
+          "tokens": 86046
+        },
+        "near": {
+          "loss": 2.99527,
+          "tokens": 52390
+        },
+        "far": {
+          "loss": 3.997066,
+          "tokens": 15164
+        }
+      },
+      "cls": {
+        "cjk": {
+          "loss": 4.360047,
+          "tokens": 125643
+        },
+        "latin": {
+          "loss": 2.661607,
+          "tokens": 6727
+        },
+        "digit": {
+          "loss": 3.081734,
+          "tokens": 3874
+        },
+        "space": {
+          "loss": 0.0,
+          "tokens": 0
+        },
+        "punct": {
+          "loss": 2.307061,
+          "tokens": 16279
+        },
+        "other": {
+          "loss": 2.493004,
+          "tokens": 1077
+        }
+      }
+    }
+  },
+  "delta_on_minus_off": {
+    "all": {
+      "loss": -0.007571
+    },
+    "pos": {
+      "0-63": {
+        "loss": -0.01472
+      },
+      "64-127": {
+        "loss": -0.004037
+      },
+      "128+": {
+        "loss": -0.005765
+      }
+    },
+    "dist": {
+      "new": {
+        "loss": -0.012533
+      },
+      "near": {
+        "loss": 0.002393
+      },
+      "far": {
+        "loss": -0.013843
+      }
+    },
+    "cls": {
+      "cjk": {
+        "loss": -0.008451
+      },
+      "latin": {
+        "loss": -0.006965
+      },
+      "digit": {
+        "loss": -0.005677
+      },
+      "space": {
+        "loss": 0.0
+      },
+      "punct": {
+        "loss": -0.001658
+      },
+      "other": {
+        "loss": -0.004941
+      }
+    }
+  }
+}

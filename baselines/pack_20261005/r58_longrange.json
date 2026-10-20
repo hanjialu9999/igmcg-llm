@@ -1,0 +1,190 @@
+{
+  "meta": {
+    "config": "configs/config_train_8k_r58.yaml",
+    "model": "checkpoints_train_8k_r58/final_model.pt",
+    "controller": [
+      "on",
+      "off"
+    ],
+    "window": 64,
+    "buckets": [
+      64,
+      128
+    ],
+    "val_sequences": 600,
+    "batch_size": 6,
+    "device": "cpu",
+    "pad_idx": 0,
+    "gate_hist": false,
+    "elapsed_s": 144.54
+  },
+  "results": {
+    "on": {
+      "all": {
+        "loss": 4.067546,
+        "tokens": 153600
+      },
+      "pos": {
+        "0-63": {
+          "loss": 4.21,
+          "tokens": 38400
+        },
+        "64-127": {
+          "loss": 4.026712,
+          "tokens": 38400
+        },
+        "128+": {
+          "loss": 4.016736,
+          "tokens": 76800
+        }
+      },
+      "dist": {
+        "new": {
+          "loss": 4.713176,
+          "tokens": 86046
+        },
+        "near": {
+          "loss": 3.012364,
+          "tokens": 52390
+        },
+        "far": {
+          "loss": 4.049548,
+          "tokens": 15164
+        }
+      },
+      "cls": {
+        "cjk": {
+          "loss": 4.403527,
+          "tokens": 125643
+        },
+        "latin": {
+          "loss": 2.696039,
+          "tokens": 6727
+        },
+        "digit": {
+          "loss": 3.14258,
+          "tokens": 3874
+        },
+        "space": {
+          "loss": 0.0,
+          "tokens": 0
+        },
+        "punct": {
+          "loss": 2.3631,
+          "tokens": 16279
+        },
+        "other": {
+          "loss": 2.528485,
+          "tokens": 1077
+        }
+      }
+    },
+    "off": {
+      "all": {
+        "loss": 4.079922,
+        "tokens": 153600
+      },
+      "pos": {
+        "0-63": {
+          "loss": 4.231027,
+          "tokens": 38400
+        },
+        "64-127": {
+          "loss": 4.036146,
+          "tokens": 38400
+        },
+        "128+": {
+          "loss": 4.026257,
+          "tokens": 76800
+        }
+      },
+      "dist": {
+        "new": {
+          "loss": 4.72798,
+          "tokens": 86046
+        },
+        "near": {
+          "loss": 3.018505,
+          "tokens": 52390
+        },
+        "far": {
+          "loss": 4.069689,
+          "tokens": 15164
+        }
+      },
+      "cls": {
+        "cjk": {
+          "loss": 4.416023,
+          "tokens": 125643
+        },
+        "latin": {
+          "loss": 2.714373,
+          "tokens": 6727
+        },
+        "digit": {
+          "loss": 3.156507,
+          "tokens": 3874
+        },
+        "space": {
+          "loss": 0.0,
+          "tokens": 0
+        },
+        "punct": {
+          "loss": 2.374374,
+          "tokens": 16279
+        },
+        "other": {
+          "loss": 2.50077,
+          "tokens": 1077
+        }
+      }
+    }
+  },
+  "delta_on_minus_off": {
+    "all": {
+      "loss": -0.012376
+    },
+    "pos": {
+      "0-63": {
+        "loss": -0.021027
+      },
+      "64-127": {
+        "loss": -0.009434
+      },
+      "128+": {
+        "loss": -0.009521
+      }
+    },
+    "dist": {
+      "new": {
+        "loss": -0.014804
+      },
+      "near": {
+        "loss": -0.006141
+      },
+      "far": {
+        "loss": -0.020141
+      }
+    },
+    "cls": {
+      "cjk": {
+        "loss": -0.012496
+      },
+      "latin": {
+        "loss": -0.018334
+      },
+      "digit": {
+        "loss": -0.013927
+      },
+      "space": {
+        "loss": 0.0
+      },
+      "punct": {
+        "loss": -0.011274
+      },
+      "other": {
+        "loss": 0.027715
+      }
+    }
+  }
+}
