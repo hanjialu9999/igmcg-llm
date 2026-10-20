@@ -627,6 +627,10 @@ class TransformerModel(nn.Module):
                         "layer_film", "highway_gate", "input_highway", "controller",
                         "value_relative_coding", "char_merge", "controller_film")
 
+    # 10-20 KV 裁窗口（set_kv_window_trim）：开着时增量解码的绝对位置由 _kv_abs_pos 计数
+    _kv_window_trim = False
+    _kv_abs_pos = 0
+
     def __init__(self, vocab_size: int, embedding_dim: int, num_heads: int, num_layers: int,
                  hidden_dim: int, max_seq_length: int, dropout: float = 0.0, tie_weights: bool = True,
                  gradient_checkpointing: bool = True,
@@ -1591,6 +1595,12 @@ class TransformerModel(nn.Module):
                 if bs is not None and bs.attn_kv is not None:
                     start_pos = bs.start_pos
                     break
+            if self._kv_window_trim:
+                # KV 裁窗口后缓存长度 ≠ 已处理 token 数：新序列从 0 计，之后每步累加本步长度
+                if all(bs is None for bs in block_states):
+                    self._kv_abs_pos = 0
+                start_pos = self._kv_abs_pos
+                self._kv_abs_pos = start_pos + src.size(1)
         ssm_states: List[Optional[torch.Tensor]] = []
         ssm_conv_states: List[Optional[torch.Tensor]] = []
         if use_cache:
@@ -2026,7 +2036,8 @@ class TransformerModel(nn.Module):
             cur_pos = input_ids.size(1)
 
             for _ in range(max_length):
-                if cur_pos >= max_seq_length:
+                # KV 裁窗口（set_kv_window_trim）开着时缓存不随长度增长，可以生成超过训练长度
+                if cur_pos >= max_seq_length and not self._kv_window_trim:
                     break
                 next_token = sample_step(logits[0, -1, :])
                 if next_token is None:

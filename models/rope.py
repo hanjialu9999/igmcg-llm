@@ -173,9 +173,12 @@ class RotaryEmbedding(nn.Module):
         # 计算新缓存（基准表，由 inv_freq buffer 算，detach 确保无 grad 历史）
         L = min(max(need, 128), max_len)
         if need > max_len:
+            # 10-20：旧码在这里截到 max_len，切片不够长直接形状报错；KV 裁窗口后可生成超过训练长度，
+            # 改为按 2 的幂扩表（训练长度内的表值不变）
             import warnings
-            warnings.warn(f'RoPE: need={need} > max_len={max_len}，位置将被 clamp，'
-                          '可能影响长序列质量。建议增大 rope_max_len。')
+            warnings.warn(f'RoPE: need={need} > max_len={max_len}，按需扩表；'
+                          '超过训练长度的绝对位置模型没见过。')
+            L = 1 << (need - 1).bit_length()
         t = torch.arange(0, L, device=device).type_as(self.inv_freq)
         # 基准频率表（无 grad，inv_freq 为 buffer）
         freqs = torch.outer(t, self.inv_freq)

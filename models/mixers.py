@@ -294,6 +294,8 @@ class SlidingWindowCausalSelfAttention(nn.Module, EnhancementsMixin):
         self.retrieval_topk = retrieval_topk
         self.learn_window = learn_window
         self.window_base = window_base
+        # 10-20：增量解码 present 只留最近 window 个 token（运行期开关，TransformerModel.set_kv_window_trim）
+        self.kv_window_trim = False
         if learn_window:
             init_w = max(1, self.window) if self.window > 0 else 1
             self.log_window = nn.Parameter(torch.tensor(math.log(max(init_w, 1) / max(window_base, 1))))
@@ -753,6 +755,15 @@ class SlidingWindowCausalSelfAttention(nn.Module, EnhancementsMixin):
                 v = torch.cat([pv, v], dim=2)
             # R39：记忆注入须在 past 拼接之后（布局 [mk|pk|cur] 才能被 present 剥离正确）
             k_pre, v_pre = k, v  # 注入前的 token K/V（= 注入后剥掉前 mem_cols 列；逐位置记忆还多了 M 个 V 通道）
+            # 10-20 KV 裁窗口：present 只留最近 window 个 token（下一步查询按 qpos-kpos ≤ window 正好看到这些）。
+            # 缓存首 token 不再是位置 0，掩码 / ALiBi 改用相对缓存首 token 的查询位置 mask_pos；
+            # RoPE 已在 project_and_norm 按绝对位置转好，只看差值，不受影响。
+            mask_pos = start_pos
+            if (self.kv_window_trim and self.window > 0 and not self.retrieval_full
+                    and not self.rel_bias and not self.mla_kv_enabled):
+                mask_pos = k_pre.size(2) - Tq
+                if k_pre.size(2) > self.window:
+                    k_pre, v_pre = k_pre[:, :, -self.window:], v_pre[:, :, -self.window:]
             if memory_kv is not None:
                 k, v, mem_bias = MemoryBank.inject_memory(
                     q, k, v, mk, mv, meta, self.mask_fill_value)
@@ -787,7 +798,7 @@ class SlidingWindowCausalSelfAttention(nn.Module, EnhancementsMixin):
             # 训练/推理一致性（否则推理期记忆按位置被部分遮蔽、静默质量退化）。
             # R27 后 _build_causal_window_mask 始终返回 float mask（不再返回 None），
             # 故无需 _cached_causal_mask fallback（R28-1 清理死代码）。
-            base_mask = self._build_causal_window_mask(Tq, Tkv, mem_cols, dev, start_pos)
+            base_mask = self._build_causal_window_mask(Tq, Tkv, mem_cols, dev, mask_pos)
             # 合并多个 bias 为单次 sum，减少 DML dispatch tax（每次 add ~50μs）
             addends = [base_mask]
             # 记忆槽位置在窗口 KV 之前（seq 起点之前），永远不被因果遮蔽，
@@ -802,7 +813,7 @@ class SlidingWindowCausalSelfAttention(nn.Module, EnhancementsMixin):
             if mem_bias is not None:
                 # mem_bias: (B,H,Tq,mem_cols)，右侧补零到 Tkv 再与 attn_mask 广播相加
                 addends.append(_pad_mem_bias(mem_bias, Tkv, mem_cols))
-            alibi_b = self._alibi_bias(Tq, Tkv, dev, start_pos, mem_cols=mem_cols)
+            alibi_b = self._alibi_bias(Tq, Tkv, dev, mask_pos, mem_cols=mem_cols)
             if alibi_b is not None:
                 addends.append(alibi_b)
             # 全上下文检索：inject_memory 已统一算好 rbias_full（cache 与全量路径同源），

@@ -254,7 +254,8 @@ def _generate_candidates_batch(model, ids, temps, max_length, top_k, rep_penalty
         for step in range(max_length):
             if all(done):
                 break
-            if len(generated[0]) >= model.max_seq_length:
+            # KV 裁窗口（set_kv_window_trim）开着时缓存不随长度增长，可以生成超过训练长度
+            if len(generated[0]) >= model.max_seq_length and not getattr(model, '_kv_window_trim', False):
                 break
             nt = []
             for n in range(N):
