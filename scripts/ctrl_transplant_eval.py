@@ -51,9 +51,10 @@ class PrefixHook:
         self._orig = controller.forward
         controller.forward = self
 
-    def __call__(self, token_ids, past_kv=None, use_cache=False, start_pos=0):
-        if self.prefix is None or past_kv:
-            return self._orig(token_ids, past_kv=past_kv, use_cache=use_cache, start_pos=start_pos)
+    def __call__(self, token_ids, past_kv=None, use_cache=False, start_pos=0, init_state=None):
+        if self.prefix is None or past_kv or init_state is not None:
+            return self._orig(token_ids, past_kv=past_kv, use_cache=use_cache, start_pos=start_pos,
+                              init_state=init_state)
         prefix = self.prefix.to(token_ids.device).expand(token_ids.size(0), -1)
         sig, presents = self._orig(torch.cat([prefix, token_ids], 1), past_kv=None,
                                    use_cache=use_cache, start_pos=0)
@@ -62,7 +63,8 @@ class PrefixHook:
         mem = None if sig.mem_kv is None else (cut(sig.mem_kv[0]), cut(sig.mem_kv[1]))
         film = None if sig.film_per_layer is None else [
             None if f is None else (cut(f[0]), cut(f[1])) for f in sig.film_per_layer]
-        return ControllerOutput(mem_kv=mem, film_per_layer=film, direction=cut(sig.direction)), presents
+        return ControllerOutput(mem_kv=mem, film_per_layer=film, direction=cut(sig.direction),
+                                state=sig.state), presents
 
 
 def _nll(model, x, y, pad_idx):

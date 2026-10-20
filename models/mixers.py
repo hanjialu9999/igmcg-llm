@@ -1233,9 +1233,10 @@ class GatedDeltaNet(LinearMixerBase):
                 P = P @ P
         return X
 
-    def _chunk_wy_scan(self, q, k, v, alpha, beta, read_q=None):
+    def _chunk_wy_scan(self, q, k, v, alpha, beta, read_q=None, S0=None):
         """chunk_wy 全量路径：块内 WY/UT 并行，块间 ⌈T/C⌉ 步顺序递推。
         返回 (num (B,H,T,D), 末状态 S, reads)；reads 见 forward_with_reads，read_q=None 时为 None。
+        S0 (B,H,D,D)：初始状态（10-20 TBPTT 跨段携带），None = 零状态。
 
         与 gdn_chunk_proto.chunked_standard 同一算法，状态转置成 key 行存；只用 matmul/exp/log/clamp/cat。
         T 非 C 整数倍时尾部补 α=1、β=0、k=v=q=0（状态不变），输出截回 T。
@@ -1280,6 +1281,8 @@ class GatedDeltaNet(LinearMixerBase):
             eye = torch.eye(D, dtype=q.dtype).to(q.device)          # DML 上 torch.eye(device=dml) 返回空张量
             Ab = g_end * eye - kdT @ W                              # (B,H,n,D,D)
             Bb = kdT @ U_v
+            if S0 is not None:                                      # S_1 = Ā_0 S0 + b̄_0
+                Bb = torch.cat([Ab[:, :, :1] @ S0.unsqueeze(2) + Bb[:, :, :1], Bb[:, :, 1:]], dim=2)
             off = 1
             while off < n:
                 A_prev = torch.cat([eye.expand(B, H, off, D, D), Ab[:, :, :n - off]], dim=2)
@@ -1288,10 +1291,11 @@ class GatedDeltaNet(LinearMixerBase):
                 Ab = Ab @ A_prev
                 off *= 2
             S = Bb[:, :, -1]                                        # Bb[c] = S_{c+1}
-            Sc = torch.cat([Bb.new_zeros(B, H, 1, D, D), Bb[:, :, :-1]], dim=2)
+            S_first = Bb.new_zeros(B, H, 1, D, D) if S0 is None else S0.unsqueeze(2)
+            Sc = torch.cat([S_first, Bb[:, :, :-1]], dim=2)
             Uc = U_v - W @ Sc
         else:
-            S = q.new_zeros(B, H, D, D)
+            S = q.new_zeros(B, H, D, D) if S0 is None else S0
             Ss, Us = [], []
             for c in range(n):
                 U = U_v[:, :, c] - W[:, :, c] @ S
@@ -1319,15 +1323,17 @@ class GatedDeltaNet(LinearMixerBase):
         return num, S, reads
 
     def forward(self, x: torch.Tensor, past_kv=None, use_cache: bool = False, start_pos: int = 0,
-                memory_kv=None):
-        out, present, _ = self.forward_with_reads(x, past_kv, use_cache, start_pos)
+                memory_kv=None, init_state=None):
+        out, present, _ = self.forward_with_reads(x, past_kv, use_cache, start_pos, init_state=init_state)
         return out, present
 
     def forward_with_reads(self, x: torch.Tensor, past_kv=None, use_cache: bool = False, start_pos: int = 0,
-                           read_q: Optional[torch.Tensor] = None):
+                           read_q: Optional[torch.Tensor] = None, init_state=None):
         """同 forward，另返回逐位置状态读出 reads (B,T,M,D)：
         reads[b,t,m,e] = Σ_h Σ_d read_q[m,h,d]·S_t[b,h,d,e]（S_t 为吃进 token t 之后的状态），
-        即 Controller 的 einsum('mhd,bhde->bme', mem_query, S) 逐位置版（H2 causal_memory 用）。"""
+        即 Controller 的 einsum('mhd,bhde->bme', mem_query, S) 逐位置版（H2 causal_memory 用）。
+        init_state=(S0, z0)：10-20 TBPTT 全量路径从上一段末状态接着算（仅 chunk_wy；
+        与增量路径 past_kv 不同，T 可 >1）。"""
         q, k, v = self.project_and_norm(x, start_pos)
         B, H, T, D = q.shape
         qf = self._feat(q)
@@ -1420,11 +1426,17 @@ class GatedDeltaNet(LinearMixerBase):
         # 适配 _parallel_prefix_scan 输入 (B,L,d_inner,d_state)
         a_z = alpha_exp.permute(0, 2, 1, 3).reshape(B, T, H * D, 1)   # (B,T,H*D,1)
         b_z = (beta_exp * kf).permute(0, 2, 1, 3).reshape(B, T, H * D, 1)
+        if init_state is not None:
+            if not self.chunk_wy:
+                raise NotImplementedError('init_state 仅支持 chunk_wy')
+            # z_0 = α_0·z0 + β_0·k_0：z0 并进首步偏置
+            b_z = torch.cat([b_z[:, :1] + a_z[:, :1] * init_state[1].reshape(B, 1, H * D, 1), b_z[:, 1:]], dim=1)
         z_all = _parallel_prefix_scan(a_z, b_z)                        # (B,T,H*D,1)
         z_all = z_all.reshape(B, T, H, D).permute(0, 2, 1, 3)         # (B,H,T,D)
 
         if self.chunk_wy:
-            num, S, reads = self._chunk_wy_scan(qf, kf, v, alpha, beta, read_q)
+            num, S, reads = self._chunk_wy_scan(qf, kf, v, alpha, beta, read_q,
+                                                S0=None if init_state is None else init_state[0])
             den = torch.einsum('bhtd,bhtd->bht', qf, z_all).unsqueeze(-1).clamp_min(1e-6)
             out = (num / den).transpose(1, 2).reshape(B, T, H * D)
             z = z_all[:, :, -1, :]

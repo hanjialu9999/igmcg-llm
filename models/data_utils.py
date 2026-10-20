@@ -18,7 +18,7 @@ class TextDataset(Dataset):
     
     def __init__(self, texts: List[str], vocab: 'BaseTokenizer', max_seq_length: int = 32, preprocess: bool = True,
                  pack: bool = False, max_chunks: Optional[int] = None, seed: int = 42,
-                 long_line_windows: bool = False):
+                 long_line_windows: bool = False, contiguous: bool = False):
         """
         Args:
             texts: List of text strings
@@ -28,7 +28,8 @@ class TextDataset(Dataset):
             pack: 打包模式——各行 [BOS..EOS] 首尾相接成一条流，按 max_seq_length 步长切成
                 长 L=max_seq_length+1 的块（相邻块重叠 1 个 token，流里每个 token 都当过目标）。
                 关（默认）= 旧行为：每行截到 L、不足补 pad（长行只用到开头）。
-            max_chunks: 仅 pack 时有效；块数超过时按 seed 随机抽这么多块（固定子集，便于控步数和复现）
+            max_chunks: 仅 pack 时有效；块数超过时按 seed 随机抽这么多块（固定子集，便于控步数和复现）；
+                contiguous=True（10-20 TBPTT）时改取流开头连续的 max_chunks 块，相邻块首尾相接
             long_line_windows: 仅非 pack 时有效（10-20，data.long_line_windows，缺省关 = 旧行为）：
                 长行按步长 max_seq_length 切成多个窗口（末窗带 EOS、不足补 pad），不再只用开头；
                 记录 line_ids，split_dataset 据此按行切分。
@@ -47,7 +48,7 @@ class TextDataset(Dataset):
         pad = self.vocab.pad_idx
         self.line_ids: Optional[np.ndarray] = None
         if pack:
-            arr = self._pack(texts, L, max_chunks, seed)
+            arr = self._pack(texts, L, max_chunks, seed, contiguous)
         elif long_line_windows:
             arr, self.line_ids = self._windows(texts, L)
         else:
@@ -64,14 +65,17 @@ class TextDataset(Dataset):
         self.tokens = torch.from_numpy(arr)  # (N, L) int32，取用时转 long
         self.texts = None  # 释放原始字符串，回收内存
 
-    def _pack(self, texts: List[str], L: int, max_chunks: Optional[int], seed: int) -> np.ndarray:
+    def _pack(self, texts: List[str], L: int, max_chunks: Optional[int], seed: int,
+              contiguous: bool = False) -> np.ndarray:
         """各行编码后拼成一条流，按步长 L-1 切 (N, L) 块；尾部不足一块的丢弃（< L-1 个 token）。"""
         parts = [np.asarray(self.vocab.encode(t), dtype=np.int32) for t in texts]
         stream = np.concatenate(parts) if parts else np.zeros(0, dtype=np.int32)
         T = L - 1
         n = max((len(stream) - 1) // T, 0)
         starts = np.arange(n, dtype=np.int64) * T
-        if max_chunks is not None and n > max_chunks:
+        if max_chunks is not None and n > max_chunks and contiguous:
+            starts = starts[:int(max_chunks)]
+        elif max_chunks is not None and n > max_chunks:
             starts = np.sort(np.random.RandomState(seed).choice(starts, int(max_chunks), replace=False))
         return stream[starts[:, None] + np.arange(L)]
 
@@ -203,7 +207,8 @@ def load_packed_data(data_file: str, vocab_size: int = 5000, max_seq_length: int
                      max_train_chunks: Optional[int] = None, max_val_chunks: Optional[int] = None,
                      min_freq: int = 1, vocab: Optional['BaseTokenizer'] = None,
                      tokenizer_pretok: int = 1, vocab_train_only: bool = False,
-                     drop_mojibake: bool = False, newline_escape: bool = False
+                     drop_mojibake: bool = False, newline_escape: bool = False, tbptt: bool = False,
+                     val_contiguous: bool = False
                      ) -> Tuple[TextDataset, Optional[TextDataset], 'BaseTokenizer']:
     """打包版 load_data + split_dataset：先按行（清洗去重后）随机切 train/val，再各自打包，
     同一行不会同时出现在两边。词表缺省与 load_data 一样用全部行构建；vocab_train_only=True
@@ -211,7 +216,10 @@ def load_packed_data(data_file: str, vocab_size: int = 5000, max_seq_length: int
     drop_mojibake=True（10-20，data.drop_mojibake）时切分**之后**从两边滤掉 is_mojibake 行，
     其余行的 train/val 归属不变；词表也不收乱码行。test_split=0 时 val 为 None。
     newline_escape=True（10-20，data.newline_escape）时行内字面 `\\n` 当段落分隔：还原成换行、
-    分词器 newline=True（'\\n' 强制进词表、自成 token），生成时解码出真换行。"""
+    分词器 newline=True（'\\n' 强制进词表、自成 token），生成时解码出真换行。
+    tbptt=True（10-20，training.tbptt）时 train 行按 seed 打乱后打包、取流开头连续块（配 LaneBatchSampler
+    让控制器状态跨段携带）；val 照旧随机抽块，与非 tbptt 的轮次可比。val_contiguous=True（带状态评测用）
+    时 val 改取流开头连续的 max_val_chunks 块（行序同原文件）。"""
     print(f"Loading data from {data_file} (packed)...")
     texts = _read_lines(data_file, newline_escape)
     print(f"Loaded {len(texts)} lines")
@@ -232,14 +240,35 @@ def load_packed_data(data_file: str, vocab_size: int = 5000, max_seq_length: int
     if vocab is None:
         vocab = CharTokenizer(vocab_size=vocab_size, pretok=tokenizer_pretok, newline=newline_escape)
         vocab.train(train_texts, min_freq=min_freq)
+    if tbptt:
+        train_texts = [train_texts[i] for i in np.random.RandomState(seed).permutation(len(train_texts))]
     train_ds = TextDataset(train_texts, vocab, max_seq_length, preprocess=False,
-                           pack=True, max_chunks=max_train_chunks, seed=seed)
+                           pack=True, max_chunks=max_train_chunks, seed=seed, contiguous=tbptt)
     val_ds = (TextDataset(val_texts, vocab, max_seq_length, preprocess=False,
-                          pack=True, max_chunks=max_val_chunks, seed=seed) if val_texts else None)
+                          pack=True, max_chunks=max_val_chunks, seed=seed,
+                          contiguous=val_contiguous) if val_texts else None)
     print(f"Packed: lines train={len(train_texts)} val={len(val_texts)}；"
           f"chunks train={len(train_ds)} val={len(val_ds) if val_ds is not None else 0}"
           f"（L={max_seq_length + 1}，上限 train={max_train_chunks} val={max_val_chunks}）")
     return train_ds, val_ds, vocab
+
+
+class LaneBatchSampler:
+    """10-20 TBPTT：N 块切成 batch_size 条连续车道（各 N//B 块，尾部余数丢弃），第 t 批取各车道第 t 块，
+    行 b 前后两批是流里相邻的两段，控制器状态可按行接着传。不打乱，每个 epoch 顺序相同。"""
+
+    def __init__(self, n: int, batch_size: int):
+        self.batch_size = int(batch_size)
+        self.lane_len = n // self.batch_size
+        if self.lane_len < 1:
+            raise ValueError(f'块数 {n} 少于 batch_size {batch_size}')
+
+    def __iter__(self):
+        for t in range(self.lane_len):
+            yield [b * self.lane_len + t for b in range(self.batch_size)]
+
+    def __len__(self):
+        return self.lane_len
 
 
 def create_dataloader(dataset: TextDataset, batch_size: int = 16, shuffle: bool = True, num_workers: int = 0) -> DataLoader:

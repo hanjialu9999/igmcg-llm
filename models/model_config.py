@@ -260,6 +260,7 @@ class ModelConfig:
     controller_film: bool = True          # 输出②FiLM 调制 (γ, β) per-layer 调制 Generator 各层输入
     controller_memory_compress: bool = True  # 输出①压缩记忆 mem_kv 注入 Generator attention
     controller_direction_causal: bool = False  # H1 修复（10-05）：direction 改逐位置前缀均值 (B,T,D)；False=旧整段均值
+    controller_pos_period: int = 0  # 10-20 TBPTT：推理时控制器 RoPE 位置取 %period（=训练段长）；0=不取模
     controller_causal_memory: bool = False  # H2 修复（10-05）：Controller mem_kv 逐位置读 S_t (B,T,M,·)；False=旧整段末态
     controller_chunk_scan: bool = False  # ④（10-05）：Controller GDN 改教科书 delta rule + C=16 分块（GatedDeltaNet chunk_wy）；False=旧 for-loop
     controller_gate: bool = False  # 10-20 R59：每位置一个总门 g=sigmoid(w·第0层输出+b)，乘到三路信号；direction 改加在第 1 层输入
@@ -455,6 +456,7 @@ class ModelConfig:
             controller_memory_compress=bool(mc.get('controller_memory_compress', True)),
             controller_direction_causal=bool(mc.get('controller_direction_causal', False)),
             controller_chunk_scan=bool(mc.get('controller_chunk_scan', False)),
+            controller_pos_period=int(mc.get('controller_pos_period', 0)),
             controller_causal_memory=bool(mc.get('controller_causal_memory', False)),
             controller_gate=bool(mc.get('controller_gate', False)),
             controller_gate_cost=float(mc.get('controller_gate_cost', 0.37)),

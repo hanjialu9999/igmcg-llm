@@ -26,7 +26,8 @@ project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
 from models.transformer import TransformerModel
-from models.data_utils import load_data, load_packed_data, create_dataloader, split_dataset
+from models.data_utils import load_data, load_packed_data, create_dataloader, split_dataset, LaneBatchSampler
+from torch.utils.data import DataLoader
 from models.config_loader import build_model, load_config
 from models.device import get_device, apply_cpu_threads
 from models.utils import (save_checkpoint, cleanup_old_checkpoints,
@@ -166,7 +167,8 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
                  igmcg_sel_prob=0.0, gate_cost_lambda=0.0,
                  skip_batches=0, checkpoint_dir=None, checkpoint_percents=(),
                  checkpoint_meta=None, initial_eff_step=0,
-                 controller_active=True, use_foreach_norm_clip=False, lr_total_eff=None):
+                 controller_active=True, use_foreach_norm_clip=False, lr_total_eff=None,
+                 tbptt=False):
     """Train one epoch with warmup, gradient accumulation and mixed precision.
 
     - warmup_steps: 预热步数。若 <1 则按"占 LR 调度总有效步数的比例"解释（如 0.1=前 10% 步预热）。
@@ -185,6 +187,8 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
       （_rt_controller=False，跳过 Controller 前向省算力），用于 Generator warmup 阶段。
     - use_foreach_norm_clip: 梯度总范数改用 torch._foreach_norm（config
       training.use_foreach_norm_clip，默认关），省 ~5ms/步的 Python 循环。
+    - tbptt: 10-20（training.tbptt）控制器状态跨 batch 携带（截断 BPTT，梯度不跨段）；
+      dataloader 须是 LaneBatchSampler（第 b 行前后两批是流里相邻两段）。resume 跳批后从零状态起。
     """
     model.train()
     loss_sum = 0.0  # 初始 float，首次 += loss.detach() 后自动提升为 GPU 张量，仅打印时 .item() 同步
@@ -248,6 +252,7 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
 
     # 已保存的 step checkpoint 集合（避免重复保存）
     _saved_checkpoints = set()
+    ctrl_state = None
 
     for batch_idx, batch in enumerate(dataloader_iter):
         actual_idx = skip_batches + batch_idx
@@ -290,13 +295,16 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
         # Forward pass (optionally under autocast for mixed precision)
         # R36-5: 训练期传入 targets 用于出口层辅助 CE 损失（early_exit 开启时生效；
         #         关闭时 forward 内 targets 被忽略，无开销）
+        _st_kw = dict(controller_state=ctrl_state, return_controller_state=True) if tbptt else {}
         if use_amp and amp_device is not None:
             with torch_autocast(amp_device, dtype=autocast_dtype):
-                logits = model(input_ids, igmcg_force_off=_igmcg_off, targets=target_ids).view(-1, model.vocab_size)
+                logits = model(input_ids, igmcg_force_off=_igmcg_off, targets=target_ids, **_st_kw).view(-1, model.vocab_size)
                 loss = criterion(logits, target_ids.view(-1))
         else:
-            logits = model(input_ids, igmcg_force_off=_igmcg_off, targets=target_ids).view(-1, model.vocab_size)
+            logits = model(input_ids, igmcg_force_off=_igmcg_off, targets=target_ids, **_st_kw).view(-1, model.vocab_size)
             loss = criterion(logits, target_ids.view(-1))
+        if tbptt and model._controller_state_out is not None:
+            ctrl_state = [(S.detach(), z.detach()) for S, z in model._controller_state_out]
         # 第十四轮：层间对比绑定辅助损失——训练期 model._contrastive_loss 累积相邻层 (1-cos_sim)，
         # 以小权重（0.01）加入主 loss，防止深层过度偏离浅层特征。eval 时不计算（_contrastive_loss=None）。
         _cl = getattr(model, '_contrastive_loss', None)
@@ -507,6 +515,9 @@ def main(config_path='configs/pretrain.yaml', resume=False):
     test_split = config['data'].get('test_split', 0.0)
     # data.pack（缺省关 = 旧行为：每行截到 max_seq_length+1）：先按行切 train/val 再各自打包
     pack = bool(config['data'].get('pack', False))
+    tbptt = bool(config['training'].get('tbptt', False))
+    if tbptt and not (pack and config['model'].get('controller', False)):
+        raise ValueError('training.tbptt 需要 data.pack=true 且 model.controller=true')
     if pack:
         dataset, val_dataset, vocab = load_packed_data(
             config['data']['train_file'],
@@ -518,7 +529,8 @@ def main(config_path='configs/pretrain.yaml', resume=False):
             tokenizer_pretok=config['data'].get('tokenizer_pretok', 1),
             vocab_train_only=bool(config['data'].get('vocab_train_only', False)),
             drop_mojibake=bool(config['data'].get('drop_mojibake', False)),
-            newline_escape=bool(config['data'].get('newline_escape', False)))
+            newline_escape=bool(config['data'].get('newline_escape', False)),
+            tbptt=tbptt)
     else:
         dataset, vocab = load_data(
             config['data']['train_file'],
@@ -554,12 +566,17 @@ def main(config_path='configs/pretrain.yaml', resume=False):
     
     # Create dataloader with parallel data loading
     num_workers = config['data'].get('num_workers', 4)
-    dataloader = create_dataloader(
-        train_dataset,
-        batch_size=config['training']['batch_size'],
-        shuffle=True,
-        num_workers=num_workers
-    )
+    if tbptt:
+        dataloader = DataLoader(train_dataset, batch_sampler=LaneBatchSampler(
+            len(train_dataset), config['training']['batch_size']))
+        print(f"TBPTT: {config['training']['batch_size']} 条车道 × {len(dataloader)} 段")
+    else:
+        dataloader = create_dataloader(
+            train_dataset,
+            batch_size=config['training']['batch_size'],
+            shuffle=True,
+            num_workers=num_workers
+        )
     val_dataloader = None
     if val_dataset is not None:
         val_dataloader = create_dataloader(
@@ -877,6 +894,7 @@ def main(config_path='configs/pretrain.yaml', resume=False):
             curriculum_anneal=curriculum_anneal,
             igmcg_sel_prob=float(config['training'].get('igmcg_sel_prob', 0.0)),
             gate_cost_lambda=float(config['training'].get('gate_cost_lambda', 0.0)),
+            tbptt=tbptt,
             global_step=global_step,
             curriculum_total_steps=total_steps_all,
             # Step 级 checkpoint：在指定进度保存，支持全量训练中断续训

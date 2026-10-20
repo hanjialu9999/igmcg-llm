@@ -46,6 +46,8 @@ class ControllerOutput:
     film_per_layer: Optional[List[Optional[Tuple[torch.Tensor, torch.Tensor]]]]
     # ③ 生成方向：(B, gen_dim)；None 表示未启用
     direction: Optional[torch.Tensor]
+    # ④ 10-20 TBPTT：各层 mixer 末状态 [(S, z), ...]，下一段作 init_state 接着算
+    state: Optional[List[Tuple[torch.Tensor, torch.Tensor]]] = None
 
 
 class ControllerModel(nn.Module):
@@ -183,7 +185,8 @@ class ControllerModel(nn.Module):
                 past_kv: Optional[List[Optional[Tuple[torch.Tensor, torch.Tensor,
                                                        torch.Tensor, torch.Tensor]]]] = None,
                 use_cache: bool = False,
-                start_pos: int = 0
+                start_pos: int = 0,
+                init_state: Optional[List[Tuple[torch.Tensor, torch.Tensor]]] = None
                 ) -> Tuple[ControllerOutput, Optional[List[Optional[Tuple[torch.Tensor, torch.Tensor,
                                                                           torch.Tensor, torch.Tensor]]]]]:
         """Controller 前向：产出 3 类控制信号 + 各层 mixer cache（增量解码用）。
@@ -193,6 +196,8 @@ class ControllerModel(nn.Module):
             past_kv: 各层 mixer 的 past cache 列表 [(k, v, S, z), ...]；None/空表 = 全量前向
             use_cache: True 返回 presents 供增量解码；False 不返回（省内存）
             start_pos: 当前 token 在序列中的位置（RoPE 用；增量解码=已生成 token 数）
+            init_state: 10-20 TBPTT，上一段 signals.state；全量前向从该状态接着算
+                （不与 past_kv 同用；direction 前缀均值不跨段）
 
         Returns:
             signals: ControllerOutput（mem_kv / film_per_layer / direction）
@@ -210,17 +215,22 @@ class ControllerModel(nn.Module):
         x = self.ln_pre(x)
         presents: Optional[List] = [] if use_cache else None
         last_S: Optional[torch.Tensor] = None
+        state_out: List[Tuple[torch.Tensor, torch.Tensor]] = []
+        if init_state is not None and past_kv:
+            raise ValueError('init_state 与 past_kv 不能同用')
         for i, (ln, mixer) in enumerate(zip(self.ln_layers, self.mixers)):
             xn = ln(x)
             past_i = past_kv[i] if (past_kv is not None and i < len(past_kv)) else None
+            st_kw = {} if init_state is None else {'init_state': init_state[i]}
             # 内部强制 use_cache=True 以获取 S（压缩记忆源）；外部 use_cache 决定是否返回
             pos_reads = None
             if self.causal_memory and self.use_memory_compress and i == self.ctrl_layers - 1:
                 h, present, pos_reads = mixer.forward_with_reads(
-                    xn, past_kv=past_i, use_cache=True, start_pos=start_pos, read_q=self.mem_query)
+                    xn, past_kv=past_i, use_cache=True, start_pos=start_pos, read_q=self.mem_query, **st_kw)
             else:
-                h, present = mixer(xn, past_kv=past_i, use_cache=True, start_pos=start_pos)
+                h, present = mixer(xn, past_kv=past_i, use_cache=True, start_pos=start_pos, **st_kw)
             x = x + h
+            state_out.append((present[2], present[3]))
             if use_cache and presents is not None:
                 presents.append(present)
             if i == self.ctrl_layers - 1:
@@ -273,7 +283,7 @@ class ControllerModel(nn.Module):
             x_mean = x.mean(dim=1)  # (B, ctrl_dim)
             direction = self.direction_proj(x_mean)  # (B, gen_dim)
         signals = ControllerOutput(mem_kv=mem_kv, film_per_layer=film_per_layer,
-                                   direction=direction)
+                                   direction=direction, state=state_out)
         return signals, presents
 
     @staticmethod

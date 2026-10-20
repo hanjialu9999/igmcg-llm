@@ -63,3 +63,16 @@ def test_load_packed_newline_escape(tmp_path):
 
 def test_blind_one_line():
     assert _one_line('甲\n乙\r\n丙') == '甲↵乙↵丙'
+
+
+def test_parse_judge_bom():
+    from scripts.blind_eval import parse_judge
+    assert parse_judge(['\ufeff1 B A', '2 = =']) == {1: ('B', 'A'), 2: (None, None)}
+
+
+def test_read_judge_lines_encodings(tmp_path):
+    from scripts.blind_eval import read_judge_lines
+    for enc in ('utf-16', 'utf-8-sig', 'utf-8'):
+        p = tmp_path / f'j_{enc}.txt'
+        p.write_bytes('1 B A\n2 = =\n'.encode(enc))
+        assert read_judge_lines(p) == ['1 B A', '2 = =']

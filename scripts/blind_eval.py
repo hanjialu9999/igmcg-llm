@@ -71,11 +71,18 @@ def make(gen_path, out_dir, tag="", models=None):
     return items, key, full
 
 
+def read_judge_lines(path):
+    """裁判输出：PS `>` 重定向可能写成 UTF-16（子 powershell）或带 BOM 的 UTF-8。"""
+    raw = Path(path).read_bytes()
+    enc = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+    return raw.decode(enc).splitlines()
+
+
 def parse_judge(lines):
     """{题号: (最好字母或 None, 最差字母或 None)}；`= =` -> (None, None)，`-` -> None。"""
     res = {}
     for line in lines:
-        s = line.strip()
+        s = line.strip().lstrip("\ufeff").strip()  # PS 重定向写的裁判文件带 BOM
         if s.startswith("```"):
             continue
         p = s.split()
@@ -189,7 +196,7 @@ def mark(gen_path, key_path, judges, out_path, header=None):
         for s in g["samples"]
     }
     voted = [
-        (name, parse_judge(Path(p).read_text(encoding="utf-8").splitlines()))
+        (name, parse_judge(read_judge_lines(p)))
         for name, p in judges
     ]
     lines = []
@@ -267,7 +274,7 @@ def main(argv=None):
     elif a.cmd == "score":
         key = load_key(a.key)
         st = score(
-            parse_judge(Path(a.judge).read_text(encoding="utf-8").splitlines()), key
+            parse_judge(read_judge_lines(a.judge)), key
         )
         print("最好", st["best"], "最差", st["worst"], "平", st["tie"])
         for gname, c in sorted(st["groups"].items()):
@@ -279,9 +286,7 @@ def main(argv=None):
         key = load_key(a.key)
         j = lambda p: {
             i: v
-            for i, v in parse_judge(
-                Path(p).read_text(encoding="utf-8").splitlines()
-            ).items()
+            for i, v in parse_judge(read_judge_lines(p)).items()
             if i in key
         }
         r = agree(j(a.j1), j(a.j2))

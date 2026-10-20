@@ -733,6 +733,7 @@ class TransformerModel(nn.Module):
                    controller_memory_compress: bool = True,
                    controller_direction_causal: bool = False,
                    controller_chunk_scan: bool = False,
+                   controller_pos_period: int = 0,
                    controller_causal_memory: bool = False,
                    controller_gate: bool = False,
                    controller_gate_cost: float = 0.37,
@@ -1067,6 +1068,11 @@ class TransformerModel(nn.Module):
                 direction_causal=controller_direction_causal,
                 chunk_scan=controller_chunk_scan,
                 causal_memory=controller_causal_memory)
+        # 10-20 TBPTT：训练每段控制器 start_pos=0、状态跨段携带，推理增量路径位置取 %period 对齐训练分布
+        # （_feat 在 RoPE 之后施加，状态内容依赖绝对位置，不能靠旋转对齐）。
+        # _controller_state_out：最近一次 forward(return_controller_state=True) 的控制器末状态。
+        self.controller_pos_period = int(controller_pos_period)
+        self._controller_state_out = None
         # 10-20 R59：Controller 门控——主干第 0 层输出逐位置算一个总门 g∈(0,1)，三路信号共用：
         # direction 改加在第 1 层输入（×g）、FiLM（i>0）γ/β ×g、mem_kv（i>0）记忆列 logits + log g。
         # 第 0 层的记忆列不受门控（门还没算出来）。init w=0、b=0 → g=0.5。
@@ -1264,6 +1270,7 @@ class TransformerModel(nn.Module):
             controller_memory_compress=cfg.controller_memory_compress,
             controller_direction_causal=cfg.controller_direction_causal,
             controller_chunk_scan=cfg.controller_chunk_scan,
+            controller_pos_period=cfg.controller_pos_period,
             controller_causal_memory=cfg.controller_causal_memory,
             controller_gate=cfg.controller_gate,
             controller_gate_cost=cfg.controller_gate_cost,
@@ -1604,7 +1611,7 @@ class TransformerModel(nn.Module):
                         blk.attn.alibi_slopes = _shared
         return module
 
-    def forward(self, src: torch.Tensor, past_key_values: Optional[List[Optional[Tuple[Optional[Tuple[torch.Tensor, torch.Tensor]], Optional[torch.Tensor], Optional[torch.Tensor]]]]] = None, use_cache: bool = False, intuition: Optional[torch.Tensor] = None, igmcg_force_off: bool = False, temperature: float = 1.0, targets: Optional[torch.Tensor] = None) -> Tuple[torch.Tensor, Optional[List[Tuple[Optional[Tuple[torch.Tensor, torch.Tensor]], Optional[torch.Tensor], Optional[torch.Tensor]]]]]:
+    def forward(self, src: torch.Tensor, past_key_values: Optional[List[Optional[Tuple[Optional[Tuple[torch.Tensor, torch.Tensor]], Optional[torch.Tensor], Optional[torch.Tensor]]]]] = None, use_cache: bool = False, intuition: Optional[torch.Tensor] = None, igmcg_force_off: bool = False, temperature: float = 1.0, targets: Optional[torch.Tensor] = None, controller_state: Optional[List] = None, return_controller_state: bool = False) -> Tuple[torch.Tensor, Optional[List[Tuple[Optional[Tuple[torch.Tensor, torch.Tensor]], Optional[torch.Tensor], Optional[torch.Tensor]]]]]:
         # src: (batch, seq_len)；RoPE 在注意力内部按位置旋转，无需外部 PE
         # 阶段8.7 IGMCG 2.0：intuition 为 (B,7) 连续直觉向量（训练期可作为条件输入，推理期可选）；
         # igmcg_force_off 用于训练期 IGMCG-SEL（随机整批关闭 IGMCG 引导，让模型学"何时用"）。
@@ -1691,9 +1698,19 @@ class TransformerModel(nn.Module):
         ctrl_mem_kv: Optional[Tuple[torch.Tensor, torch.Tensor]] = None
         ctrl_film: Optional[List] = None
         ctrl_direction: Optional[torch.Tensor] = None
+        # 10-20 TBPTT：controller_state = 上一段控制器末状态（训练全量前向，段内 start_pos=0）；
+        # return_controller_state=True 时末状态存 self._controller_state_out，控制器关的步也在
+        # no_grad 下推进状态（让下一段接得上）。
+        self._controller_state_out = None
         if self.controller_enabled and self._rt_controller:
+            ctrl_pos = start_pos
+            if self.controller_pos_period > 0 and self._controller_past is not None:
+                ctrl_pos = start_pos % self.controller_pos_period
             ctrl_signals, ctrl_presents = self.controller(
-                src, past_kv=self._controller_past, use_cache=use_cache, start_pos=start_pos)
+                src, past_kv=self._controller_past, use_cache=use_cache, start_pos=ctrl_pos,
+                init_state=controller_state)
+            if return_controller_state:
+                self._controller_state_out = ctrl_signals.state
             if use_cache:
                 self._controller_past = ctrl_presents
             ctrl_mem_kv = ctrl_signals.mem_kv
@@ -1708,6 +1725,9 @@ class TransformerModel(nn.Module):
             # R59 门控：direction 推迟到第 0 层之后（×g）加，见下方循环
             if ctrl_direction is not None and not self.controller_gate_enabled:
                 x = x + ctrl_direction
+        elif self.controller_enabled and return_controller_state:
+            with torch.no_grad():
+                self._controller_state_out = self.controller(src, init_state=controller_state)[0].state
         ctrl_gate_pending = self.controller_gate_enabled and self.controller_enabled and self._rt_controller
         self._ctrl_gate_last = None
         self._gate_values = {}
