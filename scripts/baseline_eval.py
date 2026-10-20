@@ -81,7 +81,8 @@ def load_val_set(config, max_seqs=0):
             max_train_chunks=config['data'].get('pack_max_train_chunks'),
             max_val_chunks=config['data'].get('pack_max_val_chunks'),
             tokenizer_pretok=config['data'].get('tokenizer_pretok', 1),
-            vocab_train_only=bool(config['data'].get('vocab_train_only', False)))
+            vocab_train_only=bool(config['data'].get('vocab_train_only', False)),
+            drop_mojibake=bool(config['data'].get('drop_mojibake', False)))
     else:
         dataset, vocab = load_data(
             config['data']['train_file'],

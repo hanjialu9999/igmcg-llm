@@ -157,6 +157,24 @@ def test_vocab_train_only(tmp_path):
     assert all_chars - train_chars  # 这组数据里 val 确有独有字符
 
 
+def test_drop_mojibake(tmp_path):
+    from models.data_utils import is_mojibake
+    good = ['今天天气很好，我们去公园散步。', '诸葛亮是三国时期蜀汉的丞相，他说：“鞠躬尽瘁。”',
+            'Hello world, this is a test.', '機場停車貴停車難，幫你解決購物退稅']
+    bad = [s.encode('utf-8').decode('gbk', errors='replace') for s in good[:2]]
+    bad.append('Systematic image锛?Link to the downloader download锛孴hen use')
+    assert not any(map(is_mojibake, good))
+    assert all(map(is_mojibake, bad))
+    lines = [g + chr(0x4e00 + i) for i in range(30) for g in good[:1]] + bad * 5
+    f = tmp_path / 'm.txt'
+    f.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    kw = dict(vocab_size=500, max_seq_length=8, test_split=0.2, seed=3, tokenizer_pretok=2)
+    _, _, v_keep = load_packed_data(str(f), **kw)
+    tr, va, v_drop = load_packed_data(str(f), drop_mojibake=True, **kw)
+    assert '锛' in v_keep.word2idx and '锛' not in v_drop.word2idx
+    assert len(tr) > 0 and va is not None
+
+
 # ---- F: 早退 aux CE 忽略 pad ----
 
 def test_early_exit_aux_ce_ignores_pad():

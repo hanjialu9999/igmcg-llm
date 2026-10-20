@@ -164,29 +164,56 @@ def load_data(data_file: str, vocab_size: int = 5000, max_seq_length: int = 32,
     return dataset, vocab
 
 
+_MOJIBAKE_MARKS = frozenset('锛銆鈥銉銇銈')
+
+
+def is_mojibake(line: str) -> bool:
+    """10-20：UTF-8 文本被按 GBK 解码后存盘的乱码行（merged_72k.txt 第 31701–39700 行整块）。
+    标点 / 假名转错后的标志字（，。“ → 锛 銆 鈥；假名 → 銉 銇 銈）出现 ≥2 个，或汉字里 ≥30%
+    （且 ≥3 个）是 UTF-8 三字节首字节 0xE4–0xE9 被 GBK 读成的字。实测块内 7999/8000 命中、块外 58744 行命中 1 行（也是乱码）。"""
+    if sum(c in _MOJIBAKE_MARKS for c in line) >= 2:
+        return True
+    cjk = [c for c in line if '\u4e00' <= c <= '\u9fff']
+    n = 0
+    for c in cjk:
+        try:
+            b = c.encode('gbk')
+        except UnicodeEncodeError:
+            continue
+        n += 0xE4 <= b[0] <= 0xE9
+    return n >= 3 and n >= 0.3 * len(cjk)
+
+
 def load_packed_data(data_file: str, vocab_size: int = 5000, max_seq_length: int = 32,
                      test_split: float = 0.1, seed: int = 42,
                      max_train_chunks: Optional[int] = None, max_val_chunks: Optional[int] = None,
                      min_freq: int = 1, vocab: Optional['BaseTokenizer'] = None,
-                     tokenizer_pretok: int = 1, vocab_train_only: bool = False
+                     tokenizer_pretok: int = 1, vocab_train_only: bool = False,
+                     drop_mojibake: bool = False
                      ) -> Tuple[TextDataset, Optional[TextDataset], 'BaseTokenizer']:
     """打包版 load_data + split_dataset：先按行（清洗去重后）随机切 train/val，再各自打包，
     同一行不会同时出现在两边。词表缺省与 load_data 一样用全部行构建；vocab_train_only=True
     （10-20，data.vocab_train_only）时只用切分后的 train 行建，val 独有字符走 byte fallback。
-    test_split=0 时 val 为 None。"""
+    drop_mojibake=True（10-20，data.drop_mojibake）时切分**之后**从两边滤掉 is_mojibake 行，
+    其余行的 train/val 归属不变；词表也不收乱码行。test_split=0 时 val 为 None。"""
     print(f"Loading data from {data_file} (packed)...")
     with open(data_file, 'r', encoding='utf-8', errors='replace') as f:
         texts = [line.strip() for line in f if line.strip()]
     print(f"Loaded {len(texts)} lines")
     if vocab is None and not vocab_train_only:
         vocab = CharTokenizer(vocab_size=vocab_size, pretok=tokenizer_pretok)
-        vocab.train(texts, min_freq=min_freq)
+        vocab.train([t for t in texts if not is_mojibake(t)] if drop_mojibake else texts, min_freq=min_freq)
     texts = TextDataset._preprocess_texts(texts)
     perm = np.random.RandomState(seed).permutation(len(texts))
     n_train = int(len(texts) * (1.0 - test_split))
     train_texts = [texts[i] for i in np.sort(perm[:n_train])]
     val_texts = [texts[i] for i in np.sort(perm[n_train:])]
     del texts
+    if drop_mojibake:
+        n_tr, n_va = len(train_texts), len(val_texts)
+        train_texts = [t for t in train_texts if not is_mojibake(t)]
+        val_texts = [t for t in val_texts if not is_mojibake(t)]
+        print(f"drop_mojibake: train -{n_tr - len(train_texts)} val -{n_va - len(val_texts)} 行")
     if vocab is None:
         vocab = CharTokenizer(vocab_size=vocab_size, pretok=tokenizer_pretok)
         vocab.train(train_texts, min_freq=min_freq)
