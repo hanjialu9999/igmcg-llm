@@ -17,6 +17,11 @@ def sample_name(s):
     return s["model"] if s["controller"] == "on" else s["model"] + "off"
 
 
+def _one_line(s):
+    """题目文件按行解析：分段模型生成的换行显示成 ↵。"""
+    return s.replace("\r\n", "\n").replace("\n", "↵")
+
+
 def build_items(gen, models, seed=20261019):
     """返回 (items 文本列表, key dict, 揭盲 full 文本列表)；缺省取 controller=on，
     模型名加 off 后缀（如 r58off）取该模型 controller=off 的样本。"""
@@ -40,11 +45,11 @@ def build_items(gen, models, seed=20261019):
         key[i] = {"setting": k[0], "seed": k[1], "prompt": k[2], "order": order}
         items.append(
             f"#{i} 【{k[2]}】"
-            + "".join(f"\n  {'ABCD'[j]}: {v[m]}" for j, m in enumerate(order))
+            + "".join(f"\n  {'ABCD'[j]}: {_one_line(v[m])}" for j, m in enumerate(order))
         )
         full.append(
             f"#{i} {k[0]} seed{k[1]} 【{k[2]}】"
-            + "".join(f"\n  {m}: {v[m]}" for m in models)
+            + "".join(f"\n  {m}: {_one_line(v[m])}" for m in models)
         )
     return items, key, full
 

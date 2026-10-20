@@ -517,14 +517,16 @@ def main(config_path='configs/pretrain.yaml', resume=False):
             max_val_chunks=config['data'].get('pack_max_val_chunks'),
             tokenizer_pretok=config['data'].get('tokenizer_pretok', 1),
             vocab_train_only=bool(config['data'].get('vocab_train_only', False)),
-            drop_mojibake=bool(config['data'].get('drop_mojibake', False)))
+            drop_mojibake=bool(config['data'].get('drop_mojibake', False)),
+            newline_escape=bool(config['data'].get('newline_escape', False)))
     else:
         dataset, vocab = load_data(
             config['data']['train_file'],
             vocab_size=config['data']['vocab_size'],
             max_seq_length=config['data']['max_seq_length'],
             tokenizer_pretok=config['data'].get('tokenizer_pretok', 1),
-            long_line_windows=bool(config['data'].get('long_line_windows', False))
+            long_line_windows=bool(config['data'].get('long_line_windows', False)),
+            newline_escape=bool(config['data'].get('newline_escape', False))
         )
     print(f"Vocabulary size: {len(vocab)}")
     print(f"Dataset size: {len(dataset)}")

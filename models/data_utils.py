@@ -38,7 +38,7 @@ class TextDataset(Dataset):
 
         # Preprocess texts
         if preprocess:
-            texts = self._preprocess_texts(texts)
+            texts = self._preprocess_texts(texts, keep_newlines=getattr(vocab, 'newline', False))
 
         # 预分词：一次性把全部文本编码为紧凑 int16 张量并释放原始字符串，避免 3.6M 条字符串
         # 与逐样本缓存（encoded_cache）撑爆内存——在 AMD 核显（共享显存）上会触发 DML
@@ -91,13 +91,17 @@ class TextDataset(Dataset):
         return arr, np.repeat(np.arange(len(parts), dtype=np.int64), counts)
 
     @staticmethod
-    def _preprocess_texts(texts: List[str]) -> List[str]:
-        """Clean and validate texts"""
+    def _preprocess_texts(texts: List[str], keep_newlines: bool = False) -> List[str]:
+        """Clean and validate texts。keep_newlines（10-20，分词器 newline=True）时逐段折叠空白，
+        段间只留一个 '\\n'（空段丢掉）。"""
         cleaned: List[str] = []
         seen: set = set()
         for text in texts:
             # Remove extra whitespace
-            text = ' '.join(text.split())
+            if keep_newlines:
+                text = '\n'.join(p for p in (' '.join(s.split()) for s in text.split('\n')) if p)
+            else:
+                text = ' '.join(text.split())
             
             # Skip empty texts
             if len(text.strip()) == 0:
@@ -128,22 +132,23 @@ class TextDataset(Dataset):
 def load_data(data_file: str, vocab_size: int = 5000, max_seq_length: int = 32,
               min_freq: int = 1, vocab: Optional['BaseTokenizer'] = None,
               tokenizer_pretok: int = 1,
-              long_line_windows: bool = False) -> Tuple[TextDataset, 'BaseTokenizer']:
+              long_line_windows: bool = False,
+              newline_escape: bool = False) -> Tuple[TextDataset, 'BaseTokenizer']:
     """Load data from file with validation.
 
     统一走 `BaseTokenizer`（字符级 `CharTokenizer` 适配字符级 LM）；旧的 `Vocabulary`
     双轨已删除。若未传入 vocab，则按字符级构建（CharTokenizer().train(texts)）。
+    newline_escape 见 load_packed_data。
     """
     print(f"Loading data from {data_file}...")
-    
-    with open(data_file, 'r', encoding='utf-8', errors='replace') as f:
-        texts = [line.strip() for line in f if line.strip()]
-    
+
+    texts = _read_lines(data_file, newline_escape)
+
     print(f"Loaded {len(texts)} lines")
-    
+
     # 构建字符级词表（零 OOV，与推理 load_vocab 同一套分词语义）
     if vocab is None:
-        vocab = CharTokenizer(vocab_size=vocab_size, pretok=tokenizer_pretok)
+        vocab = CharTokenizer(vocab_size=vocab_size, pretok=tokenizer_pretok, newline=newline_escape)
         vocab.train(texts, min_freq=min_freq)
     
     # Create dataset
@@ -184,26 +189,36 @@ def is_mojibake(line: str) -> bool:
     return n >= 3 and n >= 0.3 * len(cjk)
 
 
+def _read_lines(data_file: str, newline_escape: bool = False) -> List[str]:
+    """一行一篇，去首尾空白、丢空行；newline_escape 时行内字面 `\\n` 还原成换行。"""
+    with open(data_file, 'r', encoding='utf-8', errors='replace') as f:
+        texts = [line.strip() for line in f if line.strip()]
+    if newline_escape:
+        texts = [t.replace('\\n', '\n') for t in texts]
+    return texts
+
+
 def load_packed_data(data_file: str, vocab_size: int = 5000, max_seq_length: int = 32,
                      test_split: float = 0.1, seed: int = 42,
                      max_train_chunks: Optional[int] = None, max_val_chunks: Optional[int] = None,
                      min_freq: int = 1, vocab: Optional['BaseTokenizer'] = None,
                      tokenizer_pretok: int = 1, vocab_train_only: bool = False,
-                     drop_mojibake: bool = False
+                     drop_mojibake: bool = False, newline_escape: bool = False
                      ) -> Tuple[TextDataset, Optional[TextDataset], 'BaseTokenizer']:
     """打包版 load_data + split_dataset：先按行（清洗去重后）随机切 train/val，再各自打包，
     同一行不会同时出现在两边。词表缺省与 load_data 一样用全部行构建；vocab_train_only=True
     （10-20，data.vocab_train_only）时只用切分后的 train 行建，val 独有字符走 byte fallback。
     drop_mojibake=True（10-20，data.drop_mojibake）时切分**之后**从两边滤掉 is_mojibake 行，
-    其余行的 train/val 归属不变；词表也不收乱码行。test_split=0 时 val 为 None。"""
+    其余行的 train/val 归属不变；词表也不收乱码行。test_split=0 时 val 为 None。
+    newline_escape=True（10-20，data.newline_escape）时行内字面 `\\n` 当段落分隔：还原成换行、
+    分词器 newline=True（'\\n' 强制进词表、自成 token），生成时解码出真换行。"""
     print(f"Loading data from {data_file} (packed)...")
-    with open(data_file, 'r', encoding='utf-8', errors='replace') as f:
-        texts = [line.strip() for line in f if line.strip()]
+    texts = _read_lines(data_file, newline_escape)
     print(f"Loaded {len(texts)} lines")
     if vocab is None and not vocab_train_only:
-        vocab = CharTokenizer(vocab_size=vocab_size, pretok=tokenizer_pretok)
+        vocab = CharTokenizer(vocab_size=vocab_size, pretok=tokenizer_pretok, newline=newline_escape)
         vocab.train([t for t in texts if not is_mojibake(t)] if drop_mojibake else texts, min_freq=min_freq)
-    texts = TextDataset._preprocess_texts(texts)
+    texts = TextDataset._preprocess_texts(texts, keep_newlines=newline_escape)
     perm = np.random.RandomState(seed).permutation(len(texts))
     n_train = int(len(texts) * (1.0 - test_split))
     train_texts = [texts[i] for i in np.sort(perm[:n_train])]
@@ -215,7 +230,7 @@ def load_packed_data(data_file: str, vocab_size: int = 5000, max_seq_length: int
         val_texts = [t for t in val_texts if not is_mojibake(t)]
         print(f"drop_mojibake: train -{n_tr - len(train_texts)} val -{n_va - len(val_texts)} 行")
     if vocab is None:
-        vocab = CharTokenizer(vocab_size=vocab_size, pretok=tokenizer_pretok)
+        vocab = CharTokenizer(vocab_size=vocab_size, pretok=tokenizer_pretok, newline=newline_escape)
         vocab.train(train_texts, min_freq=min_freq)
     train_ds = TextDataset(train_texts, vocab, max_seq_length, preprocess=False,
                            pack=True, max_chunks=max_train_chunks, seed=seed)
@@ -594,6 +609,9 @@ class CharTokenizer(BaseTokenizer):
           全角字母数字转半角（中文标点不动）；
       3 = 同 2，但词间空格只在前词末字符与后词首字符都是 ASCII 时保留（英文词间留，
           中文旁、中英交界的空格去掉；r53 语料空格 16.9 万个里中文旁 12.3 万、交界 3.3 万）。
+
+    newline（10-20，data.newline_escape，导出到 vocab.json，缺省 False = 旧行为把换行当空白折掉）：
+      True 时 '\\n' 强制进词表（排在单字前）并自成 token，各段照 pretok 处理，连续空行折成一个。
     """
 
     # 全角 ０-９ / Ａ-Ｚ / ａ-ｚ → 半角（pretok>=2）
@@ -601,11 +619,24 @@ class CharTokenizer(BaseTokenizer):
                         for c in range(*r)}
 
     def __init__(self, vocab_size: int = 8000, special_tokens: Optional[List[str]] = None,
-                 pretok: int = 1):
+                 pretok: int = 1, newline: bool = False):
         super().__init__(vocab_size, special_tokens)
         self.pretok = int(pretok)
+        self.newline = bool(newline)
 
     def _pre_tokenize(self, text: str) -> List[str]:
+        if not (self.newline and '\n' in text):
+            return self._pre_tokenize_line(text)
+        out: List[str] = []
+        for para in text.split('\n'):
+            words = [w for w in self._pre_tokenize_line(para) if w]  # pretok≥2 空段返回 ['']
+            if words:
+                if out:
+                    out.append('\n')
+                out.extend(words)
+        return out
+
+    def _pre_tokenize_line(self, text: str) -> List[str]:
         if self.pretok < 2:
             return self._bpe_pre_tokenize(text)
         words = [w for w in (''.join(c for c in w if self._is_valid_char(c))
@@ -628,6 +659,8 @@ class CharTokenizer(BaseTokenizer):
                     if self._is_valid_char(ch):
                         counter[ch] += 1
         # 2) 取最高频单字填满 symbol 额度（special + 256 byte 已占，其余给单字）
+        if self.newline and '\n' not in self.word2idx:
+            self.word2idx['\n'] = len(self.word2idx)
         letters = [w for w, c in counter.most_common() if c >= min_freq]
         for ch in letters:
             if ch not in self.word2idx:
@@ -654,4 +687,5 @@ class CharTokenizer(BaseTokenizer):
                 'bpe': True,
                 'char': True,
                 'pretok': self.pretok,
+                'newline': self.newline,
             }, f, ensure_ascii=False, indent=2)
