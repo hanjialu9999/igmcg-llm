@@ -156,6 +156,10 @@ def clip_grad_norm_dml(params, max_norm, foreach_norm=False):
 
 
 
+# 进度条里各门的简称（gate_costs 登记名 → 显示键）；没登记的直接用登记名
+_GATE_ABBR = {'controller': 'g', 'ctrl_update': 'u', 'layer_skip': 'ls', 'head': 'hd', 'vrc': 'vrc'}
+
+
 def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
                  warmup_steps=0, base_lr=0.0005, gradient_clip=1.0, scaler=None,
                  use_amp=True, autocast_dtype=torch.float32, grad_accum_steps=1,
@@ -193,7 +197,8 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
     model.train()
     loss_sum = 0.0  # 初始 float，首次 += loss.detach() 后自动提升为 GPU 张量，仅打印时 .item() 同步
     loss_count = 0
-    gate_sum, gate_count = 0.0, 0  # R60：门控轮次的平均门值（同 loss_sum 只在打印时同步）
+    gate_sum = {}  # R60：各门（按名）门控轮次的累计门值（同 loss_sum 只在打印时同步）
+    gate_count = {}
     t_start = time.time()
     tokens_total = 0
 
@@ -340,9 +345,9 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
         # 训练 loss 仍与不罚的轮次可比；本步没有门（Controller 关步）时为 None。
         _gc = model.gate_cost_loss() if gate_cost_lambda > 0 and hasattr(model, 'gate_cost_loss') else None
         _gm = model.gate_means() if hasattr(model, 'gate_means') else {}
-        if _gm:
-            gate_sum = gate_sum + sum(_gm.values()) / len(_gm)
-            gate_count += 1
+        for _gk, _gv in _gm.items():
+            gate_sum[_gk] = gate_sum.get(_gk, 0.0) + _gv
+            gate_count[_gk] = gate_count.get(_gk, 0) + 1
 
         # Scale loss for gradient accumulation, then backward
         scaled = (loss if _gc is None else loss + gate_cost_lambda * _gc) / grad_accum_steps
@@ -370,8 +375,11 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
             if progress is not None:
                 _pf = dict(loss=f"{avg:.4f}", lr=f"{optimizer.param_groups[0]['lr']:.6f}",
                            tok_s=f"{tps:.0f}")
-                if gate_count:
-                    _pf['g'] = f"{(gate_sum / gate_count).item():.3f}"  # 门控轮次：累计平均门值
+                for _gk in gate_sum:  # 门控轮次：各门累计平均门值（控制器总门 g、R66 降频 u）
+                    _pf[_GATE_ABBR.get(_gk, _gk)] = f"{(gate_sum[_gk] / gate_count[_gk]).item():.3f}"
+                _sw = model.soft_window_mean() if hasattr(model, 'soft_window_mean') else None
+                if _sw is not None:
+                    _pf['w'] = f"{_sw:.1f}"  # R65：软窗口平均宽
                 progress.set_postfix(**_pf)
             else:
                 print(f"Epoch {epoch} | Batch {actual_idx + 1}/{total_steps} | "
@@ -518,6 +526,11 @@ def main(config_path='configs/pretrain.yaml', resume=False):
     tbptt = bool(config['training'].get('tbptt', False))
     if tbptt and not (pack and config['model'].get('controller', False)):
         raise ValueError('training.tbptt 需要 data.pack=true 且 model.controller=true')
+    # 10-20 r62 回退诊断：full = 连续块 + 车道 + 带状态；data_only = 连续块 + 车道、不带状态；
+    # chunks_only = 只用连续块那批数据、随机打乱、不带状态
+    tbptt_mode = config['training'].get('tbptt_mode', 'full')
+    if tbptt_mode not in ('full', 'data_only', 'chunks_only'):
+        raise ValueError(f'training.tbptt_mode 只能是 full / data_only / chunks_only：{tbptt_mode}')
     if pack:
         dataset, val_dataset, vocab = load_packed_data(
             config['data']['train_file'],
@@ -566,10 +579,10 @@ def main(config_path='configs/pretrain.yaml', resume=False):
     
     # Create dataloader with parallel data loading
     num_workers = config['data'].get('num_workers', 4)
-    if tbptt:
+    if tbptt and tbptt_mode != 'chunks_only':
         dataloader = DataLoader(train_dataset, batch_sampler=LaneBatchSampler(
             len(train_dataset), config['training']['batch_size']))
-        print(f"TBPTT: {config['training']['batch_size']} 条车道 × {len(dataloader)} 段")
+        print(f"TBPTT({tbptt_mode}): {config['training']['batch_size']} 条车道 × {len(dataloader)} 段")
     else:
         dataloader = create_dataloader(
             train_dataset,
@@ -894,7 +907,7 @@ def main(config_path='configs/pretrain.yaml', resume=False):
             curriculum_anneal=curriculum_anneal,
             igmcg_sel_prob=float(config['training'].get('igmcg_sel_prob', 0.0)),
             gate_cost_lambda=float(config['training'].get('gate_cost_lambda', 0.0)),
-            tbptt=tbptt,
+            tbptt=tbptt and tbptt_mode == 'full',
             global_step=global_step,
             curriculum_total_steps=total_steps_all,
             # Step 级 checkpoint：在指定进度保存，支持全量训练中断续训

@@ -1,0 +1,1085 @@
+{
+  "meta": {
+    "config": "configs/config_train_8k_r60.yaml",
+    "model": "checkpoints_train_8k_r60/final_model.pt",
+    "vocab": "checkpoints_train_8k_r60/vocab.json",
+    "sequences": 300,
+    "batch_size": 6,
+    "device": "cpu",
+    "pad_idx": 0,
+    "window": 64,
+    "pos_buckets": [
+      64,
+      128,
+      192
+    ],
+    "gate_threshold": 0.5,
+    "elapsed_s": 122.8
+  },
+  "results": {
+    "overall": {
+      "positions": 76800,
+      "mean_p": 0.008415,
+      "open_rate": 0.0,
+      "open_positions": 0,
+      "p50": 0.005453,
+      "p90": 0.019213,
+      "p99": 0.043825,
+      "p99_9": 0.077985,
+      "p_max": 0.139873,
+      "p_min": 2e-06,
+      "mean_nll_on": 4.132364,
+      "mean_nll_off": 4.138678,
+      "mean_nll_delta": -0.006314
+    },
+    "by_position": {
+      "0-63": {
+        "positions": 19200,
+        "mean_p": 0.008429,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.012651
+      },
+      "64-127": {
+        "positions": 19200,
+        "mean_p": 0.008466,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.0028
+      },
+      "128-191": {
+        "positions": 19200,
+        "mean_p": 0.008378,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.004472
+      },
+      "192+": {
+        "positions": 19200,
+        "mean_p": 0.008389,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.005331
+      }
+    },
+    "by_input_class": {
+      "cjk": {
+        "positions": 64345,
+        "mean_p": 0.009199,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.006513
+      },
+      "latin": {
+        "positions": 2361,
+        "mean_p": 0.004379,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.009137
+      },
+      "digit": {
+        "positions": 1784,
+        "mean_p": 0.002352,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.005742
+      },
+      "space": {
+        "positions": 0,
+        "mean_p": null,
+        "open_rate": null,
+        "mean_nll_delta": null
+      },
+      "punct": {
+        "positions": 7977,
+        "mean_p": 0.004701,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.003984
+      },
+      "other": {
+        "positions": 333,
+        "mean_p": 0.007088,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.006701
+      }
+    },
+    "by_target_class": {
+      "cjk": {
+        "positions": 64337,
+        "mean_p": 0.008848,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.00657
+      },
+      "latin": {
+        "positions": 2365,
+        "mean_p": 0.004659,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.010209
+      },
+      "digit": {
+        "positions": 1790,
+        "mean_p": 0.004883,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.002445
+      },
+      "space": {
+        "positions": 0,
+        "mean_p": null,
+        "open_rate": null,
+        "mean_nll_delta": null
+      },
+      "punct": {
+        "positions": 7977,
+        "mean_p": 0.006929,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.003723
+      },
+      "other": {
+        "positions": 331,
+        "mean_p": 0.005996,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.011917
+      }
+    },
+    "by_target_distance": {
+      "new": {
+        "positions": 43293,
+        "mean_p": 0.008601,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.011555
+      },
+      "near": {
+        "positions": 25855,
+        "mean_p": 0.008187,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.003259
+      },
+      "far": {
+        "positions": 7652,
+        "mean_p": 0.008136,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.009002
+      },
+      "ignore": {
+        "positions": 0,
+        "mean_p": null,
+        "open_rate": null,
+        "mean_nll_delta": null
+      }
+    },
+    "top_input_tokens": [
+      {
+        "token_id": 1221,
+        "text": "继",
+        "count": 25,
+        "mean_p": 0.039886,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.046474
+      },
+      {
+        "token_id": 775,
+        "text": "除",
+        "count": 31,
+        "mean_p": 0.037223,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.054296
+      },
+      {
+        "token_id": 1312,
+        "text": "父",
+        "count": 33,
+        "mean_p": 0.037043,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.034099
+      },
+      {
+        "token_id": 1078,
+        "text": "移",
+        "count": 22,
+        "mean_p": 0.03646,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.019118
+      },
+      {
+        "token_id": 712,
+        "text": "根",
+        "count": 29,
+        "mean_p": 0.035759,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.000709
+      },
+      {
+        "token_id": 572,
+        "text": "考",
+        "count": 75,
+        "mean_p": 0.033201,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.034215
+      },
+      {
+        "token_id": 1087,
+        "text": "志",
+        "count": 27,
+        "mean_p": 0.032912,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.04782
+      },
+      {
+        "token_id": 989,
+        "text": "希",
+        "count": 22,
+        "mean_p": 0.031981,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.126528
+      },
+      {
+        "token_id": 481,
+        "text": "第",
+        "count": 69,
+        "mean_p": 0.031914,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.016097
+      },
+      {
+        "token_id": 938,
+        "text": "养",
+        "count": 38,
+        "mean_p": 0.031699,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.063025
+      },
+      {
+        "token_id": 1015,
+        "text": "初",
+        "count": 31,
+        "mean_p": 0.029744,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.011828
+      },
+      {
+        "token_id": 383,
+        "text": "其",
+        "count": 122,
+        "mean_p": 0.029139,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.011212
+      },
+      {
+        "token_id": 547,
+        "text": "回",
+        "count": 45,
+        "mean_p": 0.029076,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.005081
+      },
+      {
+        "token_id": 960,
+        "text": "击",
+        "count": 22,
+        "mean_p": 0.028205,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.052333
+      },
+      {
+        "token_id": 605,
+        "text": "取",
+        "count": 55,
+        "mean_p": 0.027676,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.021747
+      },
+      {
+        "token_id": 728,
+        "text": "配",
+        "count": 39,
+        "mean_p": 0.027663,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.070102
+      },
+      {
+        "token_id": 1028,
+        "text": "载",
+        "count": 28,
+        "mean_p": 0.02706,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.066652
+      },
+      {
+        "token_id": 1456,
+        "text": "派",
+        "count": 30,
+        "mean_p": 0.026468,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.055782
+      },
+      {
+        "token_id": 799,
+        "text": "像",
+        "count": 28,
+        "mean_p": 0.025768,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.020995
+      },
+      {
+        "token_id": 670,
+        "text": "别",
+        "count": 38,
+        "mean_p": 0.025268,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.01973
+      },
+      {
+        "token_id": 614,
+        "text": "非",
+        "count": 46,
+        "mean_p": 0.024969,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.07065
+      },
+      {
+        "token_id": 618,
+        "text": "门",
+        "count": 48,
+        "mean_p": 0.024807,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.038779
+      },
+      {
+        "token_id": 1051,
+        "text": "轻",
+        "count": 24,
+        "mean_p": 0.024733,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.024009
+      },
+      {
+        "token_id": 1117,
+        "text": "汽",
+        "count": 31,
+        "mean_p": 0.024714,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.093441
+      },
+      {
+        "token_id": 750,
+        "text": "排",
+        "count": 47,
+        "mean_p": 0.024473,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.073445
+      },
+      {
+        "token_id": 977,
+        "text": "降",
+        "count": 23,
+        "mean_p": 0.02425,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.017141
+      },
+      {
+        "token_id": 675,
+        "text": "存",
+        "count": 37,
+        "mean_p": 0.023891,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.00897
+      },
+      {
+        "token_id": 715,
+        "text": "调",
+        "count": 25,
+        "mean_p": 0.02378,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.034904
+      },
+      {
+        "token_id": 1069,
+        "text": "土",
+        "count": 24,
+        "mean_p": 0.023641,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.013172
+      },
+      {
+        "token_id": 563,
+        "text": "选",
+        "count": 34,
+        "mean_p": 0.023584,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.022919
+      }
+    ],
+    "top_target_tokens": [
+      {
+        "token_id": 1260,
+        "text": "母",
+        "count": 36,
+        "mean_p": 0.030589,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.035429
+      },
+      {
+        "token_id": 742,
+        "text": "试",
+        "count": 33,
+        "mean_p": 0.027371,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.02782
+      },
+      {
+        "token_id": 505,
+        "text": "据",
+        "count": 38,
+        "mean_p": 0.024921,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.002953
+      },
+      {
+        "token_id": 796,
+        "text": "望",
+        "count": 34,
+        "mean_p": 0.024021,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.004813
+      },
+      {
+        "token_id": 818,
+        "text": "择",
+        "count": 21,
+        "mean_p": 0.023308,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.008375
+      },
+      {
+        "token_id": 1205,
+        "text": "松",
+        "count": 21,
+        "mean_p": 0.021953,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.069601
+      },
+      {
+        "token_id": 1312,
+        "text": "父",
+        "count": 34,
+        "mean_p": 0.019501,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.020905
+      },
+      {
+        "token_id": 1626,
+        "text": "約",
+        "count": 23,
+        "mean_p": 0.01863,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.060718
+      },
+      {
+        "token_id": 369,
+        "text": "子",
+        "count": 164,
+        "mean_p": 0.018541,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.015156
+      },
+      {
+        "token_id": 956,
+        "text": "戏",
+        "count": 24,
+        "mean_p": 0.018432,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.0081
+      },
+      {
+        "token_id": 1393,
+        "text": "毒",
+        "count": 24,
+        "mean_p": 0.018332,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.157125
+      },
+      {
+        "token_id": 1154,
+        "text": "织",
+        "count": 20,
+        "mean_p": 0.018043,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.009862
+      },
+      {
+        "token_id": 738,
+        "text": "始",
+        "count": 36,
+        "mean_p": 0.017938,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.036466
+      },
+      {
+        "token_id": 770,
+        "text": "女",
+        "count": 39,
+        "mean_p": 0.01775,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.062532
+      },
+      {
+        "token_id": 1638,
+        "text": "献",
+        "count": 20,
+        "mean_p": 0.01757,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.052481
+      },
+      {
+        "token_id": 352,
+        "text": "得",
+        "count": 131,
+        "mean_p": 0.017421,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.008606
+      },
+      {
+        "token_id": 624,
+        "text": "料",
+        "count": 58,
+        "mean_p": 0.017366,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.046499
+      },
+      {
+        "token_id": 575,
+        "text": "放",
+        "count": 56,
+        "mean_p": 0.017205,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.002404
+      },
+      {
+        "token_id": 473,
+        "text": "件",
+        "count": 96,
+        "mean_p": 0.017168,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.0078
+      },
+      {
+        "token_id": 785,
+        "text": "续",
+        "count": 29,
+        "mean_p": 0.016869,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.03187
+      },
+      {
+        "token_id": 832,
+        "text": "言",
+        "count": 30,
+        "mean_p": 0.016647,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.066385
+      },
+      {
+        "token_id": 757,
+        "text": "案",
+        "count": 27,
+        "mean_p": 0.016415,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.023378
+      },
+      {
+        "token_id": 829,
+        "text": "住",
+        "count": 25,
+        "mean_p": 0.016282,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.000962
+      },
+      {
+        "token_id": 856,
+        "text": "免",
+        "count": 43,
+        "mean_p": 0.016181,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.022232
+      },
+      {
+        "token_id": 841,
+        "text": "态",
+        "count": 41,
+        "mean_p": 0.01583,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.013866
+      },
+      {
+        "token_id": 853,
+        "text": "则",
+        "count": 25,
+        "mean_p": 0.015793,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.043594
+      },
+      {
+        "token_id": 779,
+        "text": "局",
+        "count": 31,
+        "mean_p": 0.015773,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.005644
+      },
+      {
+        "token_id": 932,
+        "text": "季",
+        "count": 26,
+        "mean_p": 0.01574,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.00399
+      },
+      {
+        "token_id": 1377,
+        "text": "費",
+        "count": 26,
+        "mean_p": 0.015623,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.050245
+      },
+      {
+        "token_id": 926,
+        "text": "划",
+        "count": 25,
+        "mean_p": 0.015574,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.034492
+      }
+    ],
+    "p_deciles": [
+      {
+        "decile": 1,
+        "positions": 7680,
+        "mean_p": 0.000602,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.003309,
+        "mean_nll_off": 4.380614,
+        "p_range": [
+          2e-06,
+          0.001052
+        ]
+      },
+      {
+        "decile": 2,
+        "positions": 7680,
+        "mean_p": 0.001496,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.004362,
+        "mean_nll_off": 4.621994,
+        "p_range": [
+          0.001052,
+          0.001952
+        ]
+      },
+      {
+        "decile": 3,
+        "positions": 7680,
+        "mean_p": 0.002427,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.004741,
+        "mean_nll_off": 4.559857,
+        "p_range": [
+          0.001952,
+          0.002922
+        ]
+      },
+      {
+        "decile": 4,
+        "positions": 7680,
+        "mean_p": 0.003485,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.002754,
+        "mean_nll_off": 4.491619,
+        "p_range": [
+          0.002922,
+          0.004074
+        ]
+      },
+      {
+        "decile": 5,
+        "positions": 7680,
+        "mean_p": 0.004734,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.004314,
+        "mean_nll_off": 4.393705,
+        "p_range": [
+          0.004074,
+          0.005453
+        ]
+      },
+      {
+        "decile": 6,
+        "positions": 7680,
+        "mean_p": 0.006288,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.003081,
+        "mean_nll_off": 4.217289,
+        "p_range": [
+          0.005453,
+          0.007194
+        ]
+      },
+      {
+        "decile": 7,
+        "positions": 7680,
+        "mean_p": 0.008329,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.004794,
+        "mean_nll_off": 3.992516,
+        "p_range": [
+          0.007194,
+          0.009589
+        ]
+      },
+      {
+        "decile": 8,
+        "positions": 7680,
+        "mean_p": 0.011195,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.010364,
+        "mean_nll_off": 3.870108,
+        "p_range": [
+          0.00959,
+          0.013045
+        ]
+      },
+      {
+        "decile": 9,
+        "positions": 7680,
+        "mean_p": 0.01575,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.009761,
+        "mean_nll_off": 3.552914,
+        "p_range": [
+          0.013046,
+          0.019213
+        ]
+      },
+      {
+        "decile": 10,
+        "positions": 7680,
+        "mean_p": 0.029846,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.015655,
+        "mean_nll_off": 3.306161,
+        "p_range": [
+          0.019214,
+          0.139873
+        ]
+      }
+    ],
+    "top_p200": {
+      "positions": 200,
+      "mean_p": 0.077722,
+      "open_rate": 0.0,
+      "mean_nll_delta": 0.026955,
+      "mean_nll_off": 3.129407,
+      "p_range": [
+        0.061427,
+        0.139873
+      ]
+    },
+    "nll_off_deciles": [
+      {
+        "decile": 1,
+        "positions": 7680,
+        "mean_p": 0.0131,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.003144,
+        "mean_nll_off": 0.137726,
+        "nll_off_range": [
+          0.000116,
+          0.391927
+        ]
+      },
+      {
+        "decile": 2,
+        "positions": 7680,
+        "mean_p": 0.009998,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.003575,
+        "mean_nll_off": 0.792884,
+        "nll_off_range": [
+          0.392022,
+          1.203559
+        ]
+      },
+      {
+        "decile": 3,
+        "positions": 7680,
+        "mean_p": 0.008749,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.002126,
+        "mean_nll_off": 1.62958,
+        "nll_off_range": [
+          1.203642,
+          2.063021
+        ]
+      },
+      {
+        "decile": 4,
+        "positions": 7680,
+        "mean_p": 0.008185,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.007999,
+        "mean_nll_off": 2.508498,
+        "nll_off_range": [
+          2.063031,
+          2.972162
+        ]
+      },
+      {
+        "decile": 5,
+        "positions": 7680,
+        "mean_p": 0.007537,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.008031,
+        "mean_nll_off": 3.446014,
+        "nll_off_range": [
+          2.972234,
+          3.924073
+        ]
+      },
+      {
+        "decile": 6,
+        "positions": 7680,
+        "mean_p": 0.007199,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.00943,
+        "mean_nll_off": 4.384404,
+        "nll_off_range": [
+          3.924085,
+          4.851309
+        ]
+      },
+      {
+        "decile": 7,
+        "positions": 7680,
+        "mean_p": 0.007014,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.004772,
+        "mean_nll_off": 5.313903,
+        "nll_off_range": [
+          4.851377,
+          5.781326
+        ]
+      },
+      {
+        "decile": 8,
+        "positions": 7680,
+        "mean_p": 0.006966,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.006676,
+        "mean_nll_off": 6.258489,
+        "nll_off_range": [
+          5.78137,
+          6.746454
+        ]
+      },
+      {
+        "decile": 9,
+        "positions": 7680,
+        "mean_p": 0.007325,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.011521,
+        "mean_nll_off": 7.356668,
+        "nll_off_range": [
+          6.74656,
+          8.076652
+        ]
+      },
+      {
+        "decile": 10,
+        "positions": 7680,
+        "mean_p": 0.00808,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.019299,
+        "mean_nll_off": 9.558609,
+        "nll_off_range": [
+          8.076815,
+          22.560909
+        ]
+      }
+    ],
+    "top_examples": [
+      {
+        "row": 170,
+        "t": 54,
+        "context": "力度，打造校企合作共同体，推动产业学院技能人才实习就业本市内〖循〗环，并深入实施职",
+        "input_token": "循",
+        "input_token_id": 1811,
+        "target_token": "环",
+        "target_token_id": 663,
+        "p": 0.139873,
+        "nll_on": 0.049535,
+        "nll_off": 0.112246
+      },
+      {
+        "row": 172,
+        "t": 114,
+        "context": "，提升全镇农业现代化水平，构筑农业强、农民富、农村美的乡村新〖格〗局。坚持在满意处",
+        "input_token": "格",
+        "input_token_id": 529,
+        "target_token": "局",
+        "target_token_id": 779,
+        "p": 0.128996,
+        "nll_on": 0.488766,
+        "nll_off": 0.285119
+      },
+      {
+        "row": 268,
+        "t": 29,
+        "context": "法律关系中的权利和义务是不同的，主要表现在：(1)养子女同〖养〗父母之间的权利义",
+        "input_token": "养",
+        "input_token_id": 938,
+        "target_token": "父",
+        "target_token_id": 1312,
+        "p": 0.124389,
+        "nll_on": 4.640056,
+        "nll_off": 4.232265
+      },
+      {
+        "row": 251,
+        "t": 4,
+        "context": "使激光切〖割〗效果更好?激光切",
+        "input_token": "割",
+        "input_token_id": 2209,
+        "target_token": "效",
+        "target_token_id": 544,
+        "p": 0.123244,
+        "nll_on": 5.023443,
+        "nll_off": 5.072464
+      },
+      {
+        "row": 77,
+        "t": 96,
+        "context": "样敏捷。原初的光亮一阵阵爆发，像给空间贴上了一片片果冻。时间〖膨〗胀，物质收缩。最",
+        "input_token": "膨",
+        "input_token_id": 3782,
+        "target_token": "胀",
+        "target_token_id": 3333,
+        "p": 0.122817,
+        "nll_on": 1.210456,
+        "nll_off": 0.175425
+      },
+      {
+        "row": 155,
+        "t": 92,
+        "context": "应用（润滑油、涂装、防冻液、汽车座椅等），离子色谱在汽车油品〖离〗子检测的前景等向",
+        "input_token": "离",
+        "input_token_id": 962,
+        "target_token": "子",
+        "target_token_id": 369,
+        "p": 0.116034,
+        "nll_on": 0.478055,
+        "nll_off": 0.532532
+      },
+      {
+        "row": 157,
+        "t": 75,
+        "context": "形當心幫馬爾科相抵了組成部分高風險。衝着藤虎去平均關頭，他在〖撤〗退無縫鋼管的再就",
+        "input_token": "撤",
+        "input_token_id": 2720,
+        "target_token": "退",
+        "target_token_id": 1197,
+        "p": 0.115028,
+        "nll_on": 2.248171,
+        "nll_off": 1.47839
+      },
+      {
+        "row": 266,
+        "t": 21,
+        "context": "、飞碟汽车（2）、重庆长安汽车（1）。排名〖第〗三的是北汽福田，",
+        "input_token": "第",
+        "input_token_id": 481,
+        "target_token": "三",
+        "target_token_id": 475,
+        "p": 0.111013,
+        "nll_on": 2.628002,
+        "nll_off": 2.764408
+      },
+      {
+        "row": 32,
+        "t": 19,
+        "context": "务，实现行政职能与防控工作相统一。三是〖志〗愿服务入网。在二",
+        "input_token": "志",
+        "input_token_id": 1087,
+        "target_token": "愿",
+        "target_token_id": 1242,
+        "p": 0.110417,
+        "nll_on": 1.217301,
+        "nll_off": 1.065823
+      },
+      {
+        "row": 184,
+        "t": 63,
+        "context": "区vocs红外成像仪设备采购项目1300000.00元。合同〖履〗行期限：签订合同",
+        "input_token": "履",
+        "input_token_id": 2434,
+        "target_token": "行",
+        "target_token_id": 302,
+        "p": 0.108882,
+        "nll_on": 0.700164,
+        "nll_off": 0.481734
+      },
+      {
+        "row": 119,
+        "t": 124,
+        "context": "，世袭。鲁善抚士，多智计，谋定后战。凿池公署后，为亭其中，不〖置〗桥。夜则召部下计",
+        "input_token": "置",
+        "input_token_id": 668,
+        "target_token": "桥",
+        "target_token_id": 1900,
+        "p": 0.108431,
+        "nll_on": 9.334349,
+        "nll_off": 8.989644
+      },
+      {
+        "row": 155,
+        "t": 132,
+        "context": "会来宾进行了介绍。会议结束后王智广就客户实际工作中遇到的各种〖离〗子检测方面的问题",
+        "input_token": "离",
+        "input_token_id": 962,
+        "target_token": "子",
+        "target_token_id": 369,
+        "p": 0.107224,
+        "nll_on": 0.039677,
+        "nll_off": 0.053903
+      },
+      {
+        "row": 225,
+        "t": 42,
+        "context": "可控、在控狀態。項目部表示，將嚴格落實公司要求，與各參建單位〖梳〗理影響機組并網的",
+        "input_token": "梳",
+        "input_token_id": 3791,
+        "target_token": "理",
+        "target_token_id": 329,
+        "p": 0.10716,
+        "nll_on": 0.013036,
+        "nll_off": 0.004993
+      },
+      {
+        "row": 284,
+        "t": 200,
+        "context": "膨的努力，而本周公布的8月核心消費者物價指數(cpi)比預期〖火〗熱，更讓fed沒",
+        "input_token": "火",
+        "input_token_id": 854,
+        "target_token": "熱",
+        "target_token_id": 1350,
+        "p": 0.105187,
+        "nll_on": 4.073882,
+        "nll_off": 4.397759
+      },
+      {
+        "row": 251,
+        "t": 13,
+        "context": "使激光切割效果更好?激光切〖割〗机在进行切割加工",
+        "input_token": "割",
+        "input_token_id": 2209,
+        "target_token": "机",
+        "target_token_id": 363,
+        "p": 0.104045,
+        "nll_on": 2.721904,
+        "nll_off": 2.720812
+      }
+    ]
+  }
+}

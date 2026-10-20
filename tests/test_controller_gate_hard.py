@@ -121,6 +121,42 @@ def test_full_vs_incremental_parity(hard, norm):
     assert (full - torch.cat(ys, dim=1)).abs().max().item() < 1e-4
 
 
+@pytest.mark.parametrize('hard', [True, False])
+def test_force_open_gives_signal_when_gate_closed(hard):
+    """R64：门学成全关时，强制开的位置前向为 1，门和控制器都拿到梯度；评测不受影响。"""
+    m = _build(hard=hard, controller_gate_force_open=0.3, controller_gate_force_close=0.1)
+    with torch.no_grad():
+        m.controller_gate_proj.weight.zero_()
+        m.controller_gate_proj.bias.fill_(-10.0)
+        ev = m(X)
+    assert m._ctrl_gate_last.abs().max().item() < 1e-3
+    m.train()
+    torch.manual_seed(5)
+    logits = m(X)
+    g = m._ctrl_gate_last.detach()
+    frac = (g > 0.5).float().mean().item()
+    assert 0.1 < frac < 0.5
+    logits.float().pow(2).mean().backward()
+    assert m.controller_gate_proj.bias.grad.abs().item() > 0
+    assert m.controller.direction_proj.weight.grad.abs().sum() > 0
+    m.eval()
+    with torch.no_grad():
+        assert torch.equal(m(X), ev)
+
+
+def test_force_close_all_and_validation():
+    m = _build(controller_gate_force_close=1.0)
+    with torch.no_grad():
+        m.controller_gate_proj.bias.fill_(10.0)
+    m.train()
+    m(X)
+    assert m._ctrl_gate_last.detach().abs().max().item() == 0.0
+    with pytest.raises(ValueError):
+        TransformerModel.from_config(_cfg(controller_gate_force_open=0.7, controller_gate_force_close=0.5))
+    with pytest.raises(ValueError):
+        TransformerModel.from_config(_cfg(controller_gate=False, controller_gate_force_open=0.1))
+
+
 def test_no_future_leak():
     m = _build()
     x2 = X.clone()

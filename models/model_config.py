@@ -266,7 +266,29 @@ class ModelConfig:
     controller_gate: bool = False  # 10-20 R59：每位置一个总门 g=sigmoid(w·第0层输出+b)，乘到三路信号；direction 改加在第 1 层输入
     controller_gate_cost: float = 0.37  # 10-20 R60：门成本罚里 Controller 的单价（占整步算力比，实测 r58 交替 265ms/步 vs 无控制器 205ms → 0.37）；λ 在 training.gate_cost_lambda
     controller_gate_hard: bool = False  # 10-20 R61：门改硬开关（前向 0/1；训练 Gumbel-sigmoid 采样 + 直通梯度，评测 z>0 定开关；关时记忆列 logits −30）；须 controller_gate
+    controller_gate_force_open: float = 0.0  # 10-20 R64：训练时每位置以此概率强制门开（前向 1，梯度照旧走门的直通），给门和控制器探索信号
+    controller_gate_force_close: float = 0.0  # 10-20 R64：训练时每位置以此概率强制门关（前向 0）；两者之和 ≤1，评测不生效
+    controller_update_gate: bool = False  # 10-20 R66：控制器可学降频——逐位置硬开关，关的位置控制器不吃该 token、三路信号保持上一个更新位置的值（需 controller_chunk_scan）
+    controller_update_cost: float = 0.3  # 10-20 R66：更新概率的成本单价（控制器每位置更新占整步算力比）
+    controller_update_force_open: float = 0.0  # 10-20 R66：训练时每位置以此概率强制更新
+    controller_update_force_close: float = 0.0  # 10-20 R66：训练时每位置以此概率强制不更新；两者之和 ≤1，评测不生效
     controller_signal_norm: bool = False  # 10-20 R61：信号定模长——direction、FiLM γ/β 逐位置 RMS 归一后乘可学标量（init 0.1），堵住 r59「门调小、信号放大」的尺度简并
+    attn_soft_window: bool = False  # 10-20 R65：滑窗层改可学软边窗口（每头 w=exp(log_soft_w)，logits 加 logsigmoid((w−d)/τ)，初值 attn_window）
+    attn_soft_window_tau: float = 4.0  # R65：软边宽 τ（token）
+    attn_soft_window_jitter: float = 0.0  # R65：训练时每层每次前向 w 乘 U(1−j, 1+j)，评测不抖
+    attn_window_cost: float = 0.1  # R65：软窗口成本单价（全部滑窗层开满 max_seq_length 时占整步算力比），进 gate_cost_loss、乘 gate_cost_lambda
+    layer_skip_gate: bool = False  # 10-20 R67：逐 token 跳层——第 0 层以外每块一个 router（init 偏置 +3≈全跑），硬开关 g，块输出 x+g·(block(x)−x)
+    layer_skip_cost: float = 0.12  # R67：每层跳层门的成本单价（占整步算力比）
+    layer_skip_force_open: float = 0.0  # R67：训练时每位置每层以此概率强制跑
+    layer_skip_force_close: float = 0.0  # R67：训练时每位置每层以此概率强制跳；两者之和 ≤1，评测不生效
+    attn_head_gate: bool = False  # 10-20 R68：注意力头开关——每层每头一个静态可学 z（init +3），训练按 (样本,头) 采样 0/1 乘在头输出上
+    attn_head_gate_cost: float = 0.04  # R68：每层注意力的成本单价（各头平分）
+    attn_head_force_open: float = 0.0  # R68：训练时强制开头的概率
+    attn_head_force_close: float = 0.0  # R68：训练时强制关头的概率；两者之和 ≤1
+    vrc_gate: bool = False  # 10-20 R69：VRC 每层开关——每层一个静态可学 z（init +3），λ_eff=g·tanh(λ)
+    vrc_gate_cost: float = 0.01  # R69：每层 VRC 的成本单价
+    vrc_force_open: float = 0.0  # R69：训练时强制开的概率
+    vrc_force_close: float = 0.0  # R69：训练时强制关的概率；两者之和 ≤1
 
     # n-gram
     ngram_fusion: bool = False
@@ -461,7 +483,29 @@ class ModelConfig:
             controller_gate=bool(mc.get('controller_gate', False)),
             controller_gate_cost=float(mc.get('controller_gate_cost', 0.37)),
             controller_gate_hard=bool(mc.get('controller_gate_hard', False)),
+            controller_gate_force_open=float(mc.get('controller_gate_force_open', 0.0)),
+            controller_gate_force_close=float(mc.get('controller_gate_force_close', 0.0)),
+            controller_update_gate=bool(mc.get('controller_update_gate', False)),
+            controller_update_cost=float(mc.get('controller_update_cost', 0.3)),
+            controller_update_force_open=float(mc.get('controller_update_force_open', 0.0)),
+            controller_update_force_close=float(mc.get('controller_update_force_close', 0.0)),
             controller_signal_norm=bool(mc.get('controller_signal_norm', False)),
+            attn_soft_window=bool(mc.get('attn_soft_window', False)),
+            attn_soft_window_tau=float(mc.get('attn_soft_window_tau', 4.0)),
+            attn_soft_window_jitter=float(mc.get('attn_soft_window_jitter', 0.0)),
+            attn_window_cost=float(mc.get('attn_window_cost', 0.1)),
+            layer_skip_gate=bool(mc.get('layer_skip_gate', False)),
+            layer_skip_cost=float(mc.get('layer_skip_cost', 0.12)),
+            layer_skip_force_open=float(mc.get('layer_skip_force_open', 0.0)),
+            layer_skip_force_close=float(mc.get('layer_skip_force_close', 0.0)),
+            attn_head_gate=bool(mc.get('attn_head_gate', False)),
+            attn_head_gate_cost=float(mc.get('attn_head_gate_cost', 0.04)),
+            attn_head_force_open=float(mc.get('attn_head_force_open', 0.0)),
+            attn_head_force_close=float(mc.get('attn_head_force_close', 0.0)),
+            vrc_gate=bool(mc.get('vrc_gate', False)),
+            vrc_gate_cost=float(mc.get('vrc_gate_cost', 0.01)),
+            vrc_force_open=float(mc.get('vrc_force_open', 0.0)),
+            vrc_force_close=float(mc.get('vrc_force_close', 0.0)),
             ngram_fusion=mc.get('ngram_fusion', False),
             ngram_gate_scale=float(mc.get('ngram_gate_scale', 1.0)),
             igmcg=bool(mc.get('igmcg', False)),

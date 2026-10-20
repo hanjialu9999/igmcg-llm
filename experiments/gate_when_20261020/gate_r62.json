@@ -1,0 +1,1085 @@
+{
+  "meta": {
+    "config": "configs/config_train_8k_r62.yaml",
+    "model": "checkpoints_train_8k_r62/final_model.pt",
+    "vocab": "checkpoints_train_8k_r62/vocab.json",
+    "sequences": 300,
+    "batch_size": 6,
+    "device": "cpu",
+    "pad_idx": 0,
+    "window": 64,
+    "pos_buckets": [
+      64,
+      128,
+      192
+    ],
+    "gate_threshold": 0.5,
+    "elapsed_s": 134.25
+  },
+  "results": {
+    "overall": {
+      "positions": 76800,
+      "mean_p": 0.019188,
+      "open_rate": 0.019271,
+      "open_positions": 1480,
+      "p50": 1e-06,
+      "p90": 0.000177,
+      "p99": 0.989758,
+      "p99_9": 0.999991,
+      "p_max": 1.0,
+      "p_min": 0.0,
+      "mean_nll_on": 4.266819,
+      "mean_nll_off": 4.269591,
+      "mean_nll_delta": -0.002771
+    },
+    "by_position": {
+      "0-63": {
+        "positions": 19200,
+        "mean_p": 0.016422,
+        "open_rate": 0.016354,
+        "mean_nll_delta": -0.008547
+      },
+      "64-127": {
+        "positions": 19200,
+        "mean_p": 0.018272,
+        "open_rate": 0.018229,
+        "mean_nll_delta": -0.000726
+      },
+      "128-191": {
+        "positions": 19200,
+        "mean_p": 0.021555,
+        "open_rate": 0.021823,
+        "mean_nll_delta": -0.000928
+      },
+      "192+": {
+        "positions": 19200,
+        "mean_p": 0.020503,
+        "open_rate": 0.020677,
+        "mean_nll_delta": -0.000884
+      }
+    },
+    "by_input_class": {
+      "cjk": {
+        "positions": 64345,
+        "mean_p": 0.00083,
+        "open_rate": 0.000513,
+        "mean_nll_delta": -0.002483
+      },
+      "latin": {
+        "positions": 2361,
+        "mean_p": 0.008629,
+        "open_rate": 0.006353,
+        "mean_nll_delta": -0.00248
+      },
+      "digit": {
+        "positions": 1784,
+        "mean_p": 0.72349,
+        "open_rate": 0.741592,
+        "mean_nll_delta": -0.025464
+      },
+      "space": {
+        "positions": 0,
+        "mean_p": null,
+        "open_rate": null,
+        "mean_nll_delta": null
+      },
+      "punct": {
+        "positions": 7977,
+        "mean_p": 0.013649,
+        "open_rate": 0.013664,
+        "mean_nll_delta": -0.000136
+      },
+      "other": {
+        "positions": 333,
+        "mean_p": 0.000901,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.002085
+      }
+    },
+    "by_target_class": {
+      "cjk": {
+        "positions": 64337,
+        "mean_p": 0.00805,
+        "open_rate": 0.007974,
+        "mean_nll_delta": -0.003049
+      },
+      "latin": {
+        "positions": 2365,
+        "mean_p": 0.021615,
+        "open_rate": 0.020296,
+        "mean_nll_delta": -0.008019
+      },
+      "digit": {
+        "positions": 1790,
+        "mean_p": 0.398016,
+        "open_rate": 0.407263,
+        "mean_nll_delta": -0.006392
+      },
+      "space": {
+        "positions": 0,
+        "mean_p": null,
+        "open_rate": null,
+        "mean_nll_delta": null
+      },
+      "punct": {
+        "positions": 7977,
+        "mean_p": 0.024062,
+        "open_rate": 0.023818,
+        "mean_nll_delta": 0.001539
+      },
+      "other": {
+        "positions": 331,
+        "mean_p": 0.00058,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.004382
+      }
+    },
+    "by_target_distance": {
+      "new": {
+        "positions": 43293,
+        "mean_p": 0.015136,
+        "open_rate": 0.015176,
+        "mean_nll_delta": -0.006434
+      },
+      "near": {
+        "positions": 25855,
+        "mean_p": 0.025819,
+        "open_rate": 0.026184,
+        "mean_nll_delta": 0.003303
+      },
+      "far": {
+        "positions": 7652,
+        "mean_p": 0.019706,
+        "open_rate": 0.01908,
+        "mean_nll_delta": -0.002571
+      },
+      "ignore": {
+        "positions": 0,
+        "mean_p": null,
+        "open_rate": null,
+        "mean_nll_delta": null
+      }
+    },
+    "top_input_tokens": [
+      {
+        "token_id": 393,
+        "text": "6",
+        "count": 98,
+        "mean_p": 0.91897,
+        "open_rate": 0.938776,
+        "mean_nll_delta": -0.030583
+      },
+      {
+        "token_id": 394,
+        "text": "8",
+        "count": 106,
+        "mean_p": 0.911634,
+        "open_rate": 0.943396,
+        "mean_nll_delta": -0.016417
+      },
+      {
+        "token_id": 337,
+        "text": "5",
+        "count": 139,
+        "mean_p": 0.903711,
+        "open_rate": 0.920863,
+        "mean_nll_delta": -0.065199
+      },
+      {
+        "token_id": 395,
+        "text": "9",
+        "count": 78,
+        "mean_p": 0.902869,
+        "open_rate": 0.923077,
+        "mean_nll_delta": -0.038692
+      },
+      {
+        "token_id": 433,
+        "text": "7",
+        "count": 79,
+        "mean_p": 0.889015,
+        "open_rate": 0.911392,
+        "mean_nll_delta": -0.053325
+      },
+      {
+        "token_id": 273,
+        "text": "0",
+        "count": 378,
+        "mean_p": 0.827569,
+        "open_rate": 0.859788,
+        "mean_nll_delta": -0.027752
+      },
+      {
+        "token_id": 361,
+        "text": "4",
+        "count": 99,
+        "mean_p": 0.738493,
+        "open_rate": 0.737374,
+        "mean_nll_delta": -0.018049
+      },
+      {
+        "token_id": 328,
+        "text": "3",
+        "count": 132,
+        "mean_p": 0.625492,
+        "open_rate": 0.628788,
+        "mean_nll_delta": -0.045236
+      },
+      {
+        "token_id": 276,
+        "text": "2",
+        "count": 337,
+        "mean_p": 0.559499,
+        "open_rate": 0.569733,
+        "mean_nll_delta": -0.001424
+      },
+      {
+        "token_id": 275,
+        "text": "1",
+        "count": 338,
+        "mean_p": 0.534597,
+        "open_rate": 0.550296,
+        "mean_nll_delta": -0.016775
+      },
+      {
+        "token_id": 324,
+        "text": ".",
+        "count": 132,
+        "mean_p": 0.532804,
+        "open_rate": 0.522727,
+        "mean_nll_delta": 0.017324
+      },
+      {
+        "token_id": 436,
+        "text": "-",
+        "count": 67,
+        "mean_p": 0.424719,
+        "open_rate": 0.432836,
+        "mean_nll_delta": -0.02553
+      },
+      {
+        "token_id": 697,
+        "text": "达",
+        "count": 38,
+        "mean_p": 0.168809,
+        "open_rate": 0.105263,
+        "mean_nll_delta": 0.036826
+      },
+      {
+        "token_id": 1104,
+        "text": "六",
+        "count": 26,
+        "mean_p": 0.147829,
+        "open_rate": 0.153846,
+        "mean_nll_delta": 0.022107
+      },
+      {
+        "token_id": 306,
+        "text": "多",
+        "count": 199,
+        "mean_p": 0.057937,
+        "open_rate": 0.060302,
+        "mean_nll_delta": -0.008031
+      },
+      {
+        "token_id": 711,
+        "text": "四",
+        "count": 42,
+        "mean_p": 0.050564,
+        "open_rate": 0.047619,
+        "mean_nll_delta": 0.00797
+      },
+      {
+        "token_id": 295,
+        "text": "p",
+        "count": 99,
+        "mean_p": 0.049799,
+        "open_rate": 0.050505,
+        "mean_nll_delta": -0.003915
+      },
+      {
+        "token_id": 761,
+        "text": "x",
+        "count": 28,
+        "mean_p": 0.040216,
+        "open_rate": 0.035714,
+        "mean_nll_delta": 0.004547
+      },
+      {
+        "token_id": 534,
+        "text": "f",
+        "count": 42,
+        "mean_p": 0.04008,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.00531
+      },
+      {
+        "token_id": 475,
+        "text": "三",
+        "count": 112,
+        "mean_p": 0.034667,
+        "open_rate": 0.035714,
+        "mean_nll_delta": -0.004111
+      },
+      {
+        "token_id": 696,
+        "text": "/",
+        "count": 29,
+        "mean_p": 0.031369,
+        "open_rate": 0.034483,
+        "mean_nll_delta": 0.003366
+      },
+      {
+        "token_id": 335,
+        "text": "c",
+        "count": 119,
+        "mean_p": 0.024145,
+        "open_rate": 0.02521,
+        "mean_nll_delta": -0.002964
+      },
+      {
+        "token_id": 493,
+        "text": ",",
+        "count": 81,
+        "mean_p": 0.023851,
+        "open_rate": 0.024691,
+        "mean_nll_delta": 0.006522
+      },
+      {
+        "token_id": 478,
+        "text": "b",
+        "count": 69,
+        "mean_p": 0.023426,
+        "open_rate": 0.014493,
+        "mean_nll_delta": -0.002286
+      },
+      {
+        "token_id": 374,
+        "text": "d",
+        "count": 101,
+        "mean_p": 0.018817,
+        "open_rate": 0.019802,
+        "mean_nll_delta": 0.000511
+      },
+      {
+        "token_id": 319,
+        "text": "方",
+        "count": 185,
+        "mean_p": 0.01508,
+        "open_rate": 0.0,
+        "mean_nll_delta": 0.000851
+      },
+      {
+        "token_id": 440,
+        "text": "g",
+        "count": 73,
+        "mean_p": 0.014508,
+        "open_rate": 0.013699,
+        "mean_nll_delta": -0.02365
+      },
+      {
+        "token_id": 975,
+        "text": "味",
+        "count": 27,
+        "mean_p": 0.013759,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.008289
+      },
+      {
+        "token_id": 615,
+        "text": "v",
+        "count": 44,
+        "mean_p": 0.012769,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.01667
+      },
+      {
+        "token_id": 580,
+        "text": "示",
+        "count": 73,
+        "mean_p": 0.012666,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.019487
+      }
+    ],
+    "top_target_tokens": [
+      {
+        "token_id": 722,
+        "text": "%",
+        "count": 45,
+        "mean_p": 0.923877,
+        "open_rate": 0.933333,
+        "mean_nll_delta": -0.085642
+      },
+      {
+        "token_id": 273,
+        "text": "0",
+        "count": 378,
+        "mean_p": 0.631678,
+        "open_rate": 0.653439,
+        "mean_nll_delta": -0.01311
+      },
+      {
+        "token_id": 441,
+        "text": "月",
+        "count": 112,
+        "mean_p": 0.521426,
+        "open_rate": 0.526786,
+        "mean_nll_delta": -0.00856
+      },
+      {
+        "token_id": 724,
+        "text": "万",
+        "count": 54,
+        "mean_p": 0.501407,
+        "open_rate": 0.5,
+        "mean_nll_delta": -0.097022
+      },
+      {
+        "token_id": 393,
+        "text": "6",
+        "count": 99,
+        "mean_p": 0.466874,
+        "open_rate": 0.464646,
+        "mean_nll_delta": 0.020837
+      },
+      {
+        "token_id": 337,
+        "text": "5",
+        "count": 139,
+        "mean_p": 0.444137,
+        "open_rate": 0.453237,
+        "mean_nll_delta": 0.003293
+      },
+      {
+        "token_id": 394,
+        "text": "8",
+        "count": 106,
+        "mean_p": 0.442807,
+        "open_rate": 0.443396,
+        "mean_nll_delta": 0.009497
+      },
+      {
+        "token_id": 395,
+        "text": "9",
+        "count": 78,
+        "mean_p": 0.410459,
+        "open_rate": 0.410256,
+        "mean_nll_delta": 0.000138
+      },
+      {
+        "token_id": 433,
+        "text": "7",
+        "count": 79,
+        "mean_p": 0.400159,
+        "open_rate": 0.405063,
+        "mean_nll_delta": 0.012156
+      },
+      {
+        "token_id": 324,
+        "text": ".",
+        "count": 132,
+        "mean_p": 0.398788,
+        "open_rate": 0.401515,
+        "mean_nll_delta": -0.000509
+      },
+      {
+        "token_id": 381,
+        "text": "日",
+        "count": 108,
+        "mean_p": 0.386479,
+        "open_rate": 0.407407,
+        "mean_nll_delta": 0.007215
+      },
+      {
+        "token_id": 436,
+        "text": "-",
+        "count": 67,
+        "mean_p": 0.370653,
+        "open_rate": 0.358209,
+        "mean_nll_delta": -0.059302
+      },
+      {
+        "token_id": 361,
+        "text": "4",
+        "count": 100,
+        "mean_p": 0.347588,
+        "open_rate": 0.35,
+        "mean_nll_delta": -0.004918
+      },
+      {
+        "token_id": 275,
+        "text": "1",
+        "count": 338,
+        "mean_p": 0.277843,
+        "open_rate": 0.284024,
+        "mean_nll_delta": -0.014155
+      },
+      {
+        "token_id": 301,
+        "text": "年",
+        "count": 268,
+        "mean_p": 0.276993,
+        "open_rate": 0.287313,
+        "mean_nll_delta": -0.030435
+      },
+      {
+        "token_id": 276,
+        "text": "2",
+        "count": 340,
+        "mean_p": 0.274916,
+        "open_rate": 0.285294,
+        "mean_nll_delta": -0.017325
+      },
+      {
+        "token_id": 533,
+        "text": "元",
+        "count": 61,
+        "mean_p": 0.273394,
+        "open_rate": 0.278689,
+        "mean_nll_delta": 0.011127
+      },
+      {
+        "token_id": 778,
+        "text": "周",
+        "count": 24,
+        "mean_p": 0.248896,
+        "open_rate": 0.25,
+        "mean_nll_delta": -0.019527
+      },
+      {
+        "token_id": 328,
+        "text": "3",
+        "count": 133,
+        "mean_p": 0.24821,
+        "open_rate": 0.255639,
+        "mean_nll_delta": 0.001376
+      },
+      {
+        "token_id": 894,
+        "text": "米",
+        "count": 31,
+        "mean_p": 0.241171,
+        "open_rate": 0.193548,
+        "mean_nll_delta": 0.036044
+      },
+      {
+        "token_id": 607,
+        "text": "k",
+        "count": 38,
+        "mean_p": 0.230878,
+        "open_rate": 0.236842,
+        "mean_nll_delta": -0.051286
+      },
+      {
+        "token_id": 820,
+        "text": "号",
+        "count": 39,
+        "mean_p": 0.171906,
+        "open_rate": 0.153846,
+        "mean_nll_delta": 0.006299
+      },
+      {
+        "token_id": 821,
+        "text": "条",
+        "count": 40,
+        "mean_p": 0.15907,
+        "open_rate": 0.175,
+        "mean_nll_delta": 0.01794
+      },
+      {
+        "token_id": 629,
+        "text": ")",
+        "count": 52,
+        "mean_p": 0.153303,
+        "open_rate": 0.173077,
+        "mean_nll_delta": -0.010297
+      },
+      {
+        "token_id": 1517,
+        "text": "項",
+        "count": 25,
+        "mean_p": 0.135867,
+        "open_rate": 0.16,
+        "mean_nll_delta": -0.012863
+      },
+      {
+        "token_id": 463,
+        "text": "）",
+        "count": 111,
+        "mean_p": 0.127961,
+        "open_rate": 0.144144,
+        "mean_nll_delta": 0.011405
+      },
+      {
+        "token_id": 696,
+        "text": "/",
+        "count": 29,
+        "mean_p": 0.118297,
+        "open_rate": 0.103448,
+        "mean_nll_delta": 0.00265
+      },
+      {
+        "token_id": 527,
+        "text": "個",
+        "count": 65,
+        "mean_p": 0.117082,
+        "open_rate": 0.123077,
+        "mean_nll_delta": -0.013248
+      },
+      {
+        "token_id": 836,
+        "text": "英",
+        "count": 44,
+        "mean_p": 0.112196,
+        "open_rate": 0.113636,
+        "mean_nll_delta": -0.020085
+      },
+      {
+        "token_id": 615,
+        "text": "v",
+        "count": 45,
+        "mean_p": 0.108395,
+        "open_rate": 0.111111,
+        "mean_nll_delta": -0.005969
+      }
+    ],
+    "p_deciles": [
+      {
+        "decile": 1,
+        "positions": 7680,
+        "mean_p": 0.0,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.000722,
+        "mean_nll_off": 5.397355,
+        "p_range": [
+          0.0,
+          0.0
+        ]
+      },
+      {
+        "decile": 2,
+        "positions": 7680,
+        "mean_p": 0.0,
+        "open_rate": 0.0,
+        "mean_nll_delta": -4e-05,
+        "mean_nll_off": 5.061506,
+        "p_range": [
+          0.0,
+          0.0
+        ]
+      },
+      {
+        "decile": 3,
+        "positions": 7680,
+        "mean_p": 0.0,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.001934,
+        "mean_nll_off": 4.592659,
+        "p_range": [
+          0.0,
+          0.0
+        ]
+      },
+      {
+        "decile": 4,
+        "positions": 7680,
+        "mean_p": 0.0,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.002757,
+        "mean_nll_off": 4.442358,
+        "p_range": [
+          0.0,
+          0.0
+        ]
+      },
+      {
+        "decile": 5,
+        "positions": 7680,
+        "mean_p": 0.0,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.002046,
+        "mean_nll_off": 4.33687,
+        "p_range": [
+          0.0,
+          1e-06
+        ]
+      },
+      {
+        "decile": 6,
+        "positions": 7680,
+        "mean_p": 1e-06,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.003072,
+        "mean_nll_off": 4.146762,
+        "p_range": [
+          1e-06,
+          2e-06
+        ]
+      },
+      {
+        "decile": 7,
+        "positions": 7680,
+        "mean_p": 4e-06,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.001674,
+        "mean_nll_off": 4.01524,
+        "p_range": [
+          2e-06,
+          6e-06
+        ]
+      },
+      {
+        "decile": 8,
+        "positions": 7680,
+        "mean_p": 1.3e-05,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.003364,
+        "mean_nll_off": 3.809806,
+        "p_range": [
+          6e-06,
+          2.5e-05
+        ]
+      },
+      {
+        "decile": 9,
+        "positions": 7680,
+        "mean_p": 7.1e-05,
+        "open_rate": 0.0,
+        "mean_nll_delta": -0.004165,
+        "mean_nll_off": 3.640284,
+        "p_range": [
+          2.5e-05,
+          0.000177
+        ]
+      },
+      {
+        "decile": 10,
+        "positions": 7680,
+        "mean_p": 0.191789,
+        "open_rate": 0.192708,
+        "mean_nll_delta": -0.007939,
+        "mean_nll_off": 3.253069,
+        "p_range": [
+          0.000177,
+          1.0
+        ]
+      }
+    ],
+    "top_p200": {
+      "positions": 200,
+      "mean_p": 0.99998,
+      "open_rate": 1.0,
+      "mean_nll_delta": -0.020977,
+      "mean_nll_off": 2.629274,
+      "p_range": [
+        0.999936,
+        1.0
+      ]
+    },
+    "nll_off_deciles": [
+      {
+        "decile": 1,
+        "positions": 7680,
+        "mean_p": 0.023483,
+        "open_rate": 0.022917,
+        "mean_nll_delta": 0.000385,
+        "mean_nll_off": 0.188143,
+        "nll_off_range": [
+          9.4e-05,
+          0.509383
+        ]
+      },
+      {
+        "decile": 2,
+        "positions": 7680,
+        "mean_p": 0.033653,
+        "open_rate": 0.034635,
+        "mean_nll_delta": 0.000115,
+        "mean_nll_off": 0.942898,
+        "nll_off_range": [
+          0.509404,
+          1.370482
+        ]
+      },
+      {
+        "decile": 3,
+        "positions": 7680,
+        "mean_p": 0.031961,
+        "open_rate": 0.032552,
+        "mean_nll_delta": -0.001349,
+        "mean_nll_off": 1.79002,
+        "nll_off_range": [
+          1.370658,
+          2.221316
+        ]
+      },
+      {
+        "decile": 4,
+        "positions": 7680,
+        "mean_p": 0.040282,
+        "open_rate": 0.040365,
+        "mean_nll_delta": -0.002293,
+        "mean_nll_off": 2.682393,
+        "nll_off_range": [
+          2.221402,
+          3.152992
+        ]
+      },
+      {
+        "decile": 5,
+        "positions": 7680,
+        "mean_p": 0.022876,
+        "open_rate": 0.023177,
+        "mean_nll_delta": -0.002714,
+        "mean_nll_off": 3.630791,
+        "nll_off_range": [
+          3.153278,
+          4.104089
+        ]
+      },
+      {
+        "decile": 6,
+        "positions": 7680,
+        "mean_p": 0.011918,
+        "open_rate": 0.011589,
+        "mean_nll_delta": -0.002272,
+        "mean_nll_off": 4.570905,
+        "nll_off_range": [
+          4.104214,
+          5.022109
+        ]
+      },
+      {
+        "decile": 7,
+        "positions": 7680,
+        "mean_p": 0.008188,
+        "open_rate": 0.007943,
+        "mean_nll_delta": -0.000855,
+        "mean_nll_off": 5.47257,
+        "nll_off_range": [
+          5.022193,
+          5.917537
+        ]
+      },
+      {
+        "decile": 8,
+        "positions": 7680,
+        "mean_p": 0.006053,
+        "open_rate": 0.00612,
+        "mean_nll_delta": -0.002762,
+        "mean_nll_off": 6.380777,
+        "nll_off_range": [
+          5.917848,
+          6.865577
+        ]
+      },
+      {
+        "decile": 9,
+        "positions": 7680,
+        "mean_p": 0.005991,
+        "open_rate": 0.00599,
+        "mean_nll_delta": -0.004409,
+        "mean_nll_off": 7.450095,
+        "nll_off_range": [
+          6.865588,
+          8.14678
+        ]
+      },
+      {
+        "decile": 10,
+        "positions": 7680,
+        "mean_p": 0.007472,
+        "open_rate": 0.007422,
+        "mean_nll_delta": -0.011561,
+        "mean_nll_off": 9.587316,
+        "nll_off_range": [
+          8.14716,
+          20.218376
+        ]
+      }
+    ],
+    "top_examples": [
+      {
+        "row": 239,
+        "t": 211,
+        "context": "角色，希望有一天得到大眾的認可。皇天不負有心人，在等了將近4〖0〗年後，羅蘭終于憑",
+        "input_token": "0",
+        "input_token_id": 273,
+        "target_token": "年",
+        "target_token_id": 301,
+        "p": 1.0,
+        "nll_on": 2.85655,
+        "nll_off": 2.59677
+      },
+      {
+        "row": 199,
+        "t": 46,
+        "context": "，葡萄園位於海拔高度400米的花崗岩土壤陡坡上，葡萄藤齡在4〖5〗-47年左右，拿",
+        "input_token": "5",
+        "input_token_id": 337,
+        "target_token": "-",
+        "target_token_id": 436,
+        "p": 1.0,
+        "nll_on": 3.966588,
+        "nll_off": 4.258909
+      },
+      {
+        "row": 240,
+        "t": 242,
+        "context": "上的空气阀;进水宜缓慢，水温高不应超过90℃，冬季水温应在5〖0〗℃以下。进水期间",
+        "input_token": "0",
+        "input_token_id": 273,
+        "target_token": "℃",
+        "target_token_id": 2060,
+        "p": 1.0,
+        "nll_on": 0.146565,
+        "nll_off": 0.129883
+      },
+      {
+        "row": 133,
+        "t": 223,
+        "context": "并纷纷写下了自己的心得体会。7月1日中午，在中国共产党成立9〖8〗周年之际，信息管",
+        "input_token": "8",
+        "input_token_id": 394,
+        "target_token": "周",
+        "target_token_id": 778,
+        "p": 1.0,
+        "nll_on": 2.464076,
+        "nll_off": 2.581216
+      },
+      {
+        "row": 277,
+        "t": 25,
+        "context": "重，沒有削去了中高音的活生感與空間感，可以在約35〖0〗呎的空間，藉著對",
+        "input_token": "0",
+        "input_token_id": 273,
+        "target_token": "呎",
+        "target_token_id": 6308,
+        "p": 1.0,
+        "nll_on": 5.930849,
+        "nll_off": 5.82605
+      },
+      {
+        "row": 98,
+        "t": 120,
+        "context": "威爾史密斯(willsmith)與20歲的史密斯；連帶高齡7〖6〗歲的導演馬丁史柯",
+        "input_token": "6",
+        "input_token_id": 393,
+        "target_token": "歲",
+        "target_token_id": 2373,
+        "p": 0.999999,
+        "nll_on": 2.042533,
+        "nll_off": 1.998007
+      },
+      {
+        "row": 245,
+        "t": 224,
+        "context": "显然吉林还没搞清楚为什么他们的常住人口能在过去10年减少了3〖0〗0多万。还是我之",
+        "input_token": "0",
+        "input_token_id": 273,
+        "target_token": "0",
+        "target_token_id": 273,
+        "p": 0.999999,
+        "nll_on": 0.726308,
+        "nll_off": 0.875905
+      },
+      {
+        "row": 151,
+        "t": 66,
+        "context": "是因为行业人才的缺乏。据统计，中国vr行业人才需求占比高达1〖8〗%，但供给只占全",
+        "input_token": "8",
+        "input_token_id": 394,
+        "target_token": "%",
+        "target_token_id": 722,
+        "p": 0.999999,
+        "nll_on": 1.042683,
+        "nll_off": 1.329661
+      },
+      {
+        "row": 58,
+        "t": 105,
+        "context": "輕世代衰退最為嚴重。不過明眼人可能會注意到，在2000年的5〖0〗歲，到了2015",
+        "input_token": "0",
+        "input_token_id": 273,
+        "target_token": "歲",
+        "target_token_id": 2373,
+        "p": 0.999999,
+        "nll_on": 2.795419,
+        "nll_off": 2.980823
+      },
+      {
+        "row": 245,
+        "t": 225,
+        "context": "然吉林还没搞清楚为什么他们的常住人口能在过去10年减少了30〖0〗多万。还是我之前",
+        "input_token": "0",
+        "input_token_id": 273,
+        "target_token": "多",
+        "target_token_id": 306,
+        "p": 0.999999,
+        "nll_on": 3.670837,
+        "nll_off": 3.456103
+      },
+      {
+        "row": 199,
+        "t": 49,
+        "context": "園位於海拔高度400米的花崗岩土壤陡坡上，葡萄藤齡在45-4〖7〗年左右，拿下了w",
+        "input_token": "7",
+        "input_token_id": 433,
+        "target_token": "年",
+        "target_token_id": 301,
+        "p": 0.999999,
+        "nll_on": 4.635736,
+        "nll_off": 5.110704
+      },
+      {
+        "row": 230,
+        "t": 77,
+        "context": "像趣闲赚就很好，这个平台持续火了两年了，目前会员数量已突破5〖0〗0万，平台上面每",
+        "input_token": "0",
+        "input_token_id": 273,
+        "target_token": "0",
+        "target_token_id": 273,
+        "p": 0.999999,
+        "nll_on": 0.499667,
+        "nll_off": 0.58868
+      },
+      {
+        "row": 141,
+        "t": 218,
+        "context": "情:南太平洋1000尺的深海海底，美国政府发现了一艘已有30〖0〗年历史的神秘太空",
+        "input_token": "0",
+        "input_token_id": 273,
+        "target_token": "年",
+        "target_token_id": 301,
+        "p": 0.999999,
+        "nll_on": 5.973606,
+        "nll_off": 6.219784
+      },
+      {
+        "row": 21,
+        "t": 251,
+        "context": "他们的喷气式飞机。在整个战争期间，俄罗斯战斗机经常能够从10〖0〗多公里外",
+        "input_token": "0",
+        "input_token_id": 273,
+        "target_token": "多",
+        "target_token_id": 306,
+        "p": 0.999999,
+        "nll_on": 3.929076,
+        "nll_off": 3.855927
+      },
+      {
+        "row": 123,
+        "t": 114,
+        "context": "口的同类产品中，申报品牌的出口量占50%以上，出口额不低于5〖0〗00万美元，在国",
+        "input_token": "0",
+        "input_token_id": 273,
+        "target_token": "0",
+        "target_token_id": 273,
+        "p": 0.999999,
+        "nll_on": 0.844177,
+        "nll_off": 1.060843
+      }
+    ]
+  }
+}

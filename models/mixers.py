@@ -7,6 +7,7 @@ import torch.nn.functional as F
 from torch.nn.functional import scaled_dot_product_attention
 from torch.utils.checkpoint import checkpoint
 from models.constants import MASK_FILL_VALUE, ROPE_BASE
+from models.hard_gate import check_force, hard_gate
 from models.norms import RMSNorm
 from models.rope import RotaryEmbedding
 from models.memory import MemoryBank
@@ -452,6 +453,85 @@ class SlidingWindowCausalSelfAttention(nn.Module, EnhancementsMixin):
             self._bias_key = None  # 窗口变化 → 掩码缓存失效
         self._window_synced = True
 
+    soft_window = False
+
+    def enable_soft_window(self, init_w: int, tau: float = 4.0, jitter: float = 0.0):
+        """10-20 R65：可学软边窗口。每头宽 w_h=exp(log_soft_w)，注意力 logits 加 logsigmoid((w_h−d)/τ)
+        （d=查询−键距离：d≪w 时≈0，d≫w 时≈−(d−w)/τ），主 loss 经这个偏置给 w 梯度（旧 learn_window 取整、
+        只有成本梯度）。硬窗口改成纯因果；训练时每次前向本层 w 乘 U(1−jitter, 1+jitter)，评测不抖。"""
+        self.soft_window = True
+        self.soft_window_tau = float(tau)
+        self.soft_window_jitter = float(jitter)
+        self.window = 0
+        self._bias_key = None
+        self._soft_d_cache: Dict[tuple, torch.Tensor] = {}
+        self._soft_trim: Optional[int] = None
+        self.log_soft_w = nn.Parameter(torch.full((self.num_heads,), math.log(max(int(init_w), 1)),
+                                                  device=self.qkv.weight.device))
+
+    def soft_window_widths(self) -> torch.Tensor:
+        """各头当前窗口宽（不含抖动），(H,)。"""
+        return self.log_soft_w.exp().clamp(1.0, float(4 * self.max_seq_length))
+
+    def _soft_window_bias(self, Tq: int, Tkv: int, dev: torch.device, start_pos: int,
+                          mem_cols: int) -> torch.Tensor:
+        """(1,H,Tq,Tkv) 软窗口偏置；记忆列 0，未来列由因果掩码管（这里 d 截到 ≥0）。"""
+        key = (Tq, Tkv, start_pos, mem_cols, str(dev))
+        d = self._soft_d_cache.get(key)
+        if d is None:
+            if len(self._soft_d_cache) > 8:
+                self._soft_d_cache.clear()
+            qpos = torch.arange(start_pos, start_pos + Tq, device=dev, dtype=torch.float32).unsqueeze(1)
+            kpos = torch.arange(-mem_cols, Tkv - mem_cols, device=dev, dtype=torch.float32).unsqueeze(0)
+            d = (qpos - kpos).clamp_min(0.0)
+            self._soft_d_cache[key] = d
+        w = self.soft_window_widths()
+        if self.training and self.soft_window_jitter > 0:
+            # CPU torch RNG：随 manual_seed 可复现，checkpoint 重算时随 RNG 状态一起还原
+            w = w * (1.0 + self.soft_window_jitter * (2.0 * torch.rand(()).item() - 1.0))
+        # = logsigmoid；DML 没有 log_sigmoid_forward 会回退 CPU，softplus 不回退
+        bias = -F.softplus((d - w.view(1, -1, 1, 1)) / self.soft_window_tau)
+        if mem_cols > 0:
+            bias = bias * (torch.arange(Tkv, device=dev) >= mem_cols).to(bias.dtype)
+        return bias
+
+    def _soft_trim_len(self) -> int:
+        """评测期 KV 裁剪长度 = 最宽头 + 10τ（此处偏置 ≤ −10，权重 < e^−10）；首次算完缓存。"""
+        if self._soft_trim is None:
+            self._soft_trim = int(math.ceil(float(self.soft_window_widths().max()) + 10 * self.soft_window_tau))
+        return self._soft_trim
+
+    # 10-20 R68 注意力头开关 / R69 VRC 本层开关：静态可学 z（init +3 ≈ 全开），models/hard_gate.py 硬开关 +
+    # 训练随机强制开 / 关，评测取 z>0。采样在 attend 里（可能处在梯度检查点区内），噪声取 CPU。
+    head_gate = False
+    vrc_gate = False
+
+    def enable_head_gate(self, force_open: float = 0.0, force_close: float = 0.0):
+        """R68：每头一个 z，训练按 (B,H) 采样 0/1，乘在该头输出上（proj 之前）。"""
+        check_force('attn_head_gate', force_open, force_close)
+        self.head_gate = True
+        self.head_gate_force = (float(force_open), float(force_close))
+        self.head_gate_z = nn.Parameter(torch.full((self.num_heads,), 3.0, device=self.qkv.weight.device))
+
+    def enable_vrc_gate(self, force_open: float = 0.0, force_close: float = 0.0):
+        """R69：本层 VRC 一个 z，λ_eff = g·tanh(λ)，g=0 即本层不编码；训练每次前向采样一次。"""
+        if not self.value_relative_coding_enabled:
+            raise ValueError('vrc_gate 需要 value_relative_coding=True')
+        check_force('vrc_gate', force_open, force_close)
+        self.vrc_gate = True
+        self.vrc_gate_force = (float(force_open), float(force_close))
+        self.vrc_gate_z = nn.Parameter(torch.full((1,), 3.0, device=self.qkv.weight.device))
+
+    def _apply_head_gate(self, out: torch.Tensor) -> torch.Tensor:
+        """out (B,T,H·hd) 逐头乘硬开关 g (B,H)；未启用原样返回。"""
+        if not self.head_gate:
+            return out
+        B, T, _ = out.shape
+        g, _ = hard_gate(self.head_gate_z.expand(B, self.num_heads), self.training, *self.head_gate_force,
+                         cpu_noise=True)
+        return (out.view(B, T, self.num_heads, self.head_dim)
+                * g.to(out.dtype).view(B, 1, self.num_heads, 1)).view(B, T, -1)
+
     def forward(self, x: torch.Tensor, past_kv: Optional[Tuple[torch.Tensor, torch.Tensor]] = None, use_cache: bool = False, start_pos: int = 0,
                 memory_kv: Optional[Tuple[torch.Tensor, torch.Tensor]] = None) -> Tuple[torch.Tensor, Optional[Tuple[torch.Tensor, torch.Tensor]]]:
         q, k, v, c_kv = self.project_and_norm(x, start_pos)
@@ -663,6 +743,9 @@ class SlidingWindowCausalSelfAttention(nn.Module, EnhancementsMixin):
         # init λ=0 → tanh=0 → v 不变（向后兼容）；灵感：ViPE value-side relative coding
         if self.value_relative_coding_enabled and self._rt["value_relative_coding"]:
             _lam = torch.tanh(self.value_rel_lambda).view(1, 1, 1, 1)
+            if self.vrc_gate:  # R69
+                _lam = _lam * hard_gate(self.vrc_gate_z, self.training, *self.vrc_gate_force,
+                                        cpu_noise=True)[0].view(1, 1, 1, 1)
             if _mla_vrc_cache is not None:
                 # B2 修复：MLA+VRC 增量解码快速分支。
                 # 问题：MLA 每步解压全部历史 token（v.size(2)=T_total>1），原落入 elif v.size(2)>1
@@ -759,11 +842,12 @@ class SlidingWindowCausalSelfAttention(nn.Module, EnhancementsMixin):
             # 缓存首 token 不再是位置 0，掩码 / ALiBi 改用相对缓存首 token 的查询位置 mask_pos；
             # RoPE 已在 project_and_norm 按绝对位置转好，只看差值，不受影响。
             mask_pos = start_pos
-            if (self.kv_window_trim and self.window > 0 and not self.retrieval_full
+            trim = self._soft_trim_len() if (self.soft_window and not self.training) else self.window
+            if (self.kv_window_trim and trim > 0 and not self.retrieval_full
                     and not self.rel_bias and not self.mla_kv_enabled):
                 mask_pos = k_pre.size(2) - Tq
-                if k_pre.size(2) > self.window:
-                    k_pre, v_pre = k_pre[:, :, -self.window:], v_pre[:, :, -self.window:]
+                if k_pre.size(2) > trim:
+                    k_pre, v_pre = k_pre[:, :, -trim:], v_pre[:, :, -trim:]
             if memory_kv is not None:
                 k, v, mem_bias = MemoryBank.inject_memory(
                     q, k, v, mk, mv, meta, self.mask_fill_value)
@@ -816,6 +900,8 @@ class SlidingWindowCausalSelfAttention(nn.Module, EnhancementsMixin):
             alibi_b = self._alibi_bias(Tq, Tkv, dev, mask_pos, mem_cols=mem_cols)
             if alibi_b is not None:
                 addends.append(alibi_b)
+            if self.soft_window:
+                addends.append(self._soft_window_bias(Tq, Tkv, dev, mask_pos, mem_cols))
             # 全上下文检索：inject_memory 已统一算好 rbias_full（cache 与全量路径同源），
             # 否则开启 retrieval_full 时训练-推理系统性不一致（生成质量偏离训练行为）。
             if rbias_full is not None:
@@ -832,7 +918,7 @@ class SlidingWindowCausalSelfAttention(nn.Module, EnhancementsMixin):
             if memory_kv is not None and mk.dim() == 4:
                 out = MemoryBank.positional_memory_out(out, mv)
             out = out.transpose(1, 2).reshape(B, Tq, self.num_heads * self.head_dim)
-            return self.proj(out), present
+            return self.proj(self._apply_head_gate(out)), present
 
         # —— 非缓存（训练 / 含 SSM 模型全量重算）路径 ——
         # R39：与 cache 路径一致，注入在"拼接"后执行（全量路径无 past，即原位注入）
@@ -872,6 +958,10 @@ class SlidingWindowCausalSelfAttention(nn.Module, EnhancementsMixin):
         alibi_b = self._alibi_bias(T, Tkv, dev, start_pos, mem_cols=mem_cols)
         if alibi_b is not None:
             addends.append(alibi_b)
+        if self.soft_window:
+            if self.training:
+                self._soft_trim = None  # 参数在变，评测时重算裁剪长度
+            addends.append(self._soft_window_bias(T, Tkv, dev, 0, mem_cols))
         # 全上下文检索：inject_memory 已统一算好 rbias_full（与 cache 路径同源一致）
         if rbias_full is not None:
             addends.append(rbias_full)
@@ -892,7 +982,7 @@ class SlidingWindowCausalSelfAttention(nn.Module, EnhancementsMixin):
         if memory_kv is not None and mk.dim() == 4:
             out = MemoryBank.positional_memory_out(out, mv)
         out = out.transpose(1, 2).reshape(B, T, self.num_heads * self.head_dim)
-        return self.proj(out), None
+        return self.proj(self._apply_head_gate(out)), None
 
     def _build_causal_window_mask(self, T: int, Tkv: int, mem_cols: int,
                                    dev: torch.device, start_pos: int) -> Optional[torch.Tensor]:
@@ -1323,17 +1413,18 @@ class GatedDeltaNet(LinearMixerBase):
         return num, S, reads
 
     def forward(self, x: torch.Tensor, past_kv=None, use_cache: bool = False, start_pos: int = 0,
-                memory_kv=None, init_state=None):
-        out, present, _ = self.forward_with_reads(x, past_kv, use_cache, start_pos, init_state=init_state)
+                memory_kv=None, init_state=None, upd=None):
+        out, present, _ = self.forward_with_reads(x, past_kv, use_cache, start_pos, init_state=init_state, upd=upd)
         return out, present
 
     def forward_with_reads(self, x: torch.Tensor, past_kv=None, use_cache: bool = False, start_pos: int = 0,
-                           read_q: Optional[torch.Tensor] = None, init_state=None):
+                           read_q: Optional[torch.Tensor] = None, init_state=None, upd=None):
         """同 forward，另返回逐位置状态读出 reads (B,T,M,D)：
         reads[b,t,m,e] = Σ_h Σ_d read_q[m,h,d]·S_t[b,h,d,e]（S_t 为吃进 token t 之后的状态），
         即 Controller 的 einsum('mhd,bhde->bme', mem_query, S) 逐位置版（H2 causal_memory 用）。
         init_state=(S0, z0)：10-20 TBPTT 全量路径从上一段末状态接着算（仅 chunk_wy；
-        与增量路径 past_kv 不同，T 可 >1）。"""
+        与增量路径 past_kv 不同，T 可 >1）。
+        upd (B,T)：10-20 R66 控制器可学降频，0 的位置不吃 token（α→1、β→0，状态 S / z 原样保留）。"""
         q, k, v = self.project_and_norm(x, start_pos)
         B, H, T, D = q.shape
         qf = self._feat(q)
@@ -1341,6 +1432,12 @@ class GatedDeltaNet(LinearMixerBase):
         # delta rule 数值稳定要求：k L2 归一化，使 (I - β·k·k^T) 谱半径 < 1 防爆炸
         kf = kf / (kf.norm(dim=-1, keepdim=True) + 1e-6)
         alpha, beta = self._compute_gates(x)  # 各 (B,H,T,1)
+        if upd is not None:
+            if self.rwkv7_enabled:
+                raise NotImplementedError('upd 不支持 rwkv7')
+            u = upd.to(alpha.dtype).view(B, 1, T, 1)
+            alpha = 1.0 + u * (alpha - 1.0)
+            beta = beta * u
         # 第二十一轮：RWKV-7 rank-1 状态扰动项
         # z_gate (B,H,T) 状态门，b_dir (B,H,T,D) 扰动方向
         rwkv7 = self.rwkv7_enabled

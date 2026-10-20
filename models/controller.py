@@ -27,7 +27,8 @@ from typing import List, Optional, Tuple
 import torch
 import torch.nn as nn
 
-from models.mixers import GatedDeltaNet
+from models.hard_gate import check_force, hard_gate
+from models.mixers import GatedDeltaNet, _parallel_prefix_scan
 from models.norms import RMSNorm
 
 
@@ -48,6 +49,8 @@ class ControllerOutput:
     direction: Optional[torch.Tensor]
     # ④ 10-20 TBPTT：各层 mixer 末状态 [(S, z), ...]，下一段作 init_state 接着算
     state: Optional[List[Tuple[torch.Tensor, torch.Tensor]]] = None
+    # ⑤ 10-20 R66 可学降频：更新概率 p=sigmoid(z_u) (B,T)（带梯度，成本罚 / 统计用）；None = 未启用
+    update_prob: Optional[torch.Tensor] = None
 
 
 class ControllerModel(nn.Module):
@@ -87,7 +90,9 @@ class ControllerModel(nn.Module):
                  embedding_layer: nn.Embedding,
                  use_direction: bool = True, use_film: bool = True,
                  use_memory_compress: bool = True, direction_causal: bool = False,
-                 chunk_scan: bool = False, causal_memory: bool = False):
+                 chunk_scan: bool = False, causal_memory: bool = False,
+                 update_gate: bool = False, update_force_open: float = 0.0,
+                 update_force_close: float = 0.0):
         super().__init__()
         # H1 修复开关（10-05）：True = direction 逐位置取前缀滚动均值 (B,T,gen_dim)，
         # 训练与增量解码同一语义；False = 旧行为整段均值 (B,gen_dim)（训练看到未来、增量第 2 步起只剩 1 token）
@@ -143,6 +148,19 @@ class ControllerModel(nn.Module):
         # ③ 生成方向投影：x.mean(T) (B, ctrl_dim) → Linear(ctrl_dim, gen_dim) → (B, gen_dim)
         if use_direction:
             self.direction_proj = nn.Linear(ctrl_dim, gen_dim, bias=False)
+        # ⑤ 10-20 R66 可学降频：ln_pre 输出逐位置算硬开关 u（hard_gate），u=0 的位置各层 mixer 不吃该 token
+        # （α→1、β→0，S / z 原样），末层输出保持上一个 u=1 位置的值 x̃_t = u·x_t + (1−u)·x̃_{t−1}，
+        # 三路信号都由 x̃ / 不变的 S 算 → 该位置信号不变。序列首位（含 TBPTT 段首）恒更新。
+        # x̃_last 挂在 presents 的 _hold_idx（direction 累计之后）；init w=0、b=+3 → 起步几乎全开。
+        if update_gate and not chunk_scan:
+            raise ValueError("controller_update_gate 需要 controller_chunk_scan=True")
+        check_force('controller_update', update_force_open, update_force_close)
+        self.update_gate = bool(update_gate)
+        self.update_force_open = float(update_force_open)
+        self.update_force_close = float(update_force_close)
+        if self.update_gate:
+            self.update_gate_proj = nn.Linear(ctrl_dim, 1)
+        self._hold_idx = ctrl_layers + (1 if (use_direction and direction_causal) else 0)
 
     def _apply_neutral_inits(self) -> None:
         """零初始化所有控制信号投影 → 中性起步（Controller 不干预 Generator）。
@@ -167,6 +185,9 @@ class ControllerModel(nn.Module):
                     nn.init.zeros_(proj.bias)
         if self.use_direction:
             nn.init.zeros_(self.direction_proj.weight)
+        if self.update_gate:
+            nn.init.zeros_(self.update_gate_proj.weight)
+            nn.init.constant_(self.update_gate_proj.bias, 3.0)
         # GatedDeltaNet alpha_beta_proj 专用初始化重置（与 TransformerModel.
         # _apply_specialized_inits 中 attn.alpha_beta_proj 同逻辑）
         for mixer in self.mixers:
@@ -197,7 +218,7 @@ class ControllerModel(nn.Module):
             use_cache: True 返回 presents 供增量解码；False 不返回（省内存）
             start_pos: 当前 token 在序列中的位置（RoPE 用；增量解码=已生成 token 数）
             init_state: 10-20 TBPTT，上一段 signals.state；全量前向从该状态接着算
-                （不与 past_kv 同用；direction 前缀均值不跨段）
+                （不与 past_kv 同用；direction 前缀均值不跨段；R66 保持值 x̃ 也不跨段，段首恒更新）
 
         Returns:
             signals: ControllerOutput（mem_kv / film_per_layer / direction）
@@ -218,10 +239,20 @@ class ControllerModel(nn.Module):
         state_out: List[Tuple[torch.Tensor, torch.Tensor]] = []
         if init_state is not None and past_kv:
             raise ValueError('init_state 与 past_kv 不能同用')
+        upd = upd_p = prev_hold = None
+        if self.update_gate:
+            prev_hold = (past_kv[self._hold_idx]
+                         if (past_kv is not None and len(past_kv) > self._hold_idx) else None)
+            upd, upd_p = hard_gate(self.update_gate_proj(x).squeeze(-1), self.training,
+                                   self.update_force_open, self.update_force_close)  # 各 (B,T)
+            if prev_hold is None:
+                upd = torch.cat([torch.ones_like(upd[:, :1]), upd[:, 1:]], dim=1)  # 首位没有可保持的旧值
         for i, (ln, mixer) in enumerate(zip(self.ln_layers, self.mixers)):
             xn = ln(x)
             past_i = past_kv[i] if (past_kv is not None and i < len(past_kv)) else None
             st_kw = {} if init_state is None else {'init_state': init_state[i]}
+            if upd is not None:
+                st_kw['upd'] = upd
             # 内部强制 use_cache=True 以获取 S（压缩记忆源）；外部 use_cache 决定是否返回
             pos_reads = None
             if self.causal_memory and self.use_memory_compress and i == self.ctrl_layers - 1:
@@ -236,6 +267,15 @@ class ControllerModel(nn.Module):
             if i == self.ctrl_layers - 1:
                 # 末层 S: present=(k, v, S, z)，S shape (B, H_ctrl, D_head, D_head)
                 last_S = present[2]
+        if upd is not None:
+            # R66 保持：x̃_t = u_t·x_t + (1−u_t)·x̃_{t−1}，线性递推走并行前缀扫描（u 前向 0/1，梯度直通）
+            u3 = upd.to(x.dtype).unsqueeze(-1)  # (B,T,1)
+            if T == 1 and prev_hold is not None:
+                x = u3 * x + (1.0 - u3) * prev_hold.unsqueeze(1)
+            else:
+                a = (1.0 - u3).unsqueeze(-1).expand(B, T, x.size(-1), 1)
+                x = _parallel_prefix_scan(a, (u3 * x).unsqueeze(-1),
+                                          None if prev_hold is None else prev_hold.unsqueeze(-1)).squeeze(-1)
         # ---- 产出 3 类控制信号（均零初始化 → 中性起步） ----
         # ① 压缩记忆：S (B, H_ctrl, D_head, D_head) → mem_query (M, H_ctrl, D_head) einsum
         #   → (B, M, D_head) → mem_proj → (B, M, 2*gen_head_dim) → chunk → (mk, mv)
@@ -282,8 +322,10 @@ class ControllerModel(nn.Module):
         elif self.use_direction:
             x_mean = x.mean(dim=1)  # (B, ctrl_dim)
             direction = self.direction_proj(x_mean)  # (B, gen_dim)
+        if upd is not None and use_cache and presents is not None:
+            presents.append(x[:, -1])  # 位于 _hold_idx（direction 累计之后）
         signals = ControllerOutput(mem_kv=mem_kv, film_per_layer=film_per_layer,
-                                   direction=direction, state=state_out)
+                                   direction=direction, state=state_out, update_prob=upd_p)
         return signals, presents
 
     @staticmethod

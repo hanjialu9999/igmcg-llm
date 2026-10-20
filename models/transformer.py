@@ -28,6 +28,7 @@ from models.gates import (GateConfig, apply_direct, apply_sigmoid_scalar,
                           apply_linear_gate, convex_combine_scalar,
                           convex_combine_linear, apply_correction)
 from models.controller import ControllerModel, ControllerOutput
+from models.hard_gate import check_force, hard_gate
 
 # 向后兼容：保留原模块级符号的外部可见性（其它模块仍从 models.transformer 导入）
 __all__ = [
@@ -738,7 +739,29 @@ class TransformerModel(nn.Module):
                    controller_gate: bool = False,
                    controller_gate_cost: float = 0.37,
                    controller_gate_hard: bool = False,
-                   controller_signal_norm: bool = False):
+                   controller_gate_force_open: float = 0.0,
+                   controller_gate_force_close: float = 0.0,
+                   controller_update_gate: bool = False,
+                   controller_update_cost: float = 0.3,
+                   controller_update_force_open: float = 0.0,
+                   controller_update_force_close: float = 0.0,
+                   controller_signal_norm: bool = False,
+                   attn_soft_window: bool = False,
+                   attn_soft_window_tau: float = 4.0,
+                   attn_soft_window_jitter: float = 0.0,
+                   attn_window_cost: float = 0.1,
+                   layer_skip_gate: bool = False,
+                   layer_skip_cost: float = 0.12,
+                   layer_skip_force_open: float = 0.0,
+                   layer_skip_force_close: float = 0.0,
+                   attn_head_gate: bool = False,
+                   attn_head_gate_cost: float = 0.04,
+                   attn_head_force_open: float = 0.0,
+                   attn_head_force_close: float = 0.0,
+                   vrc_gate: bool = False,
+                   vrc_gate_cost: float = 0.01,
+                   vrc_force_open: float = 0.0,
+                   vrc_force_close: float = 0.0):
         super(TransformerModel, self).__init__()
 
         self.vocab_size = vocab_size
@@ -1067,7 +1090,12 @@ class TransformerModel(nn.Module):
                 use_memory_compress=controller_memory_compress,
                 direction_causal=controller_direction_causal,
                 chunk_scan=controller_chunk_scan,
-                causal_memory=controller_causal_memory)
+                causal_memory=controller_causal_memory,
+                update_gate=controller_update_gate,
+                update_force_open=controller_update_force_open,
+                update_force_close=controller_update_force_close)
+        elif controller_update_gate:
+            raise ValueError("controller_update_gate 需要 controller=True")
         # 10-20 TBPTT：训练每段控制器 start_pos=0、状态跨段携带，推理增量路径位置取 %period 对齐训练分布
         # （_feat 在 RoPE 之后施加，状态内容依赖绝对位置，不能靠旋转对齐）。
         # _controller_state_out：最近一次 forward(return_controller_state=True) 的控制器末状态。
@@ -1089,6 +1117,15 @@ class TransformerModel(nn.Module):
         self.controller_gate_hard = self.controller_gate_enabled and bool(controller_gate_hard)
         if bool(controller_gate_hard) and not self.controller_gate_enabled:
             raise ValueError("controller_gate_hard 需要 controller_gate=True")
+        # 10-20 R64：训练时随机强制开 / 关门（逐位置），评测不生效
+        self.controller_gate_force_open = float(controller_gate_force_open)
+        self.controller_gate_force_close = float(controller_gate_force_close)
+        if self.controller_gate_force_open + self.controller_gate_force_close > 0:
+            if not self.controller_gate_enabled:
+                raise ValueError("controller_gate_force_open/close 需要 controller_gate=True")
+            if (min(self.controller_gate_force_open, self.controller_gate_force_close) < 0
+                    or self.controller_gate_force_open + self.controller_gate_force_close > 1):
+                raise ValueError("controller_gate_force_open/close 须 ≥0 且和 ≤1")
         # 10-20 R61：信号定模长——direction、FiLM γ/β 逐位置 RMS 归一后乘 exp(可学对数标量)，init 0.1；
         # 每位置的强弱只能靠门调，不能靠缩放信号（r59 门 0.017 × 信号 ×13 的尺度简并）
         self.controller_signal_norm = self.controller_enabled and bool(controller_signal_norm)
@@ -1100,6 +1137,8 @@ class TransformerModel(nn.Module):
         self.gate_costs: Dict[str, float] = {}
         if self.controller_gate_enabled:
             self.gate_costs['controller'] = float(controller_gate_cost)
+        if self.controller_enabled and controller_update_gate:
+            self.gate_costs['ctrl_update'] = float(controller_update_cost)  # R66：控制器每位置更新的算力
         self._gate_values: Dict[str, torch.Tensor] = {}
         # 权重初始化（_init_weights 遍历所有 Linear 用 N(0,0.02)，再对 SSM 调 proper_init 覆盖）
         self._init_weights()
@@ -1111,6 +1150,53 @@ class TransformerModel(nn.Module):
         #   - highway_gate (sub1_highway/ffn_highway): weight=0, bias=3.0 → sigmoid≈0.95
         # 与 SSM proper_init 同理（也在 _init_weights 后调用）。
         self._apply_specialized_inits()
+        # 10-20 R65：滑窗层（window>0）换成可学软边窗口，初值 = 原窗口；全局层不动。
+        # 成本 attn_window_cost = 全部软窗口层都开满 max_seq_length 时的单价（占整步算力比），进 gate_cost_loss
+        self.attn_window_cost = float(attn_window_cost)
+        self._soft_window_layers: List[SlidingWindowCausalSelfAttention] = []
+        if attn_soft_window:
+            if not 0 <= float(attn_soft_window_jitter) < 1:
+                raise ValueError("attn_soft_window_jitter 须在 [0, 1)")
+            for m in self.modules():
+                if isinstance(m, SlidingWindowCausalSelfAttention) and m.window > 0:
+                    m.enable_soft_window(m.window, attn_soft_window_tau, attn_soft_window_jitter)
+                    self._soft_window_layers.append(m)
+            if not self._soft_window_layers:
+                raise ValueError("attn_soft_window 需要 attn_window>0 的滑窗注意力层")
+        # 10-20 R67 逐 token 跳层：第 0 层以外每块一个 router Linear(D,1)（w=0、b=+3 ≈ 全跑），硬开关 g (B,T)，
+        # 块输出 x_in + g·(block(x_in) − x_in)。跳过的 token 本层 K/V 照算给别的 token 用（缓存格式不变，
+        # 生成时还不省算力）。成本 layer_skip_cost = 每层单价（占整步算力比）。
+        self.layer_skip_force = (float(layer_skip_force_open), float(layer_skip_force_close))
+        self.layer_skip_routers: Optional[nn.ModuleList] = None
+        if layer_skip_gate:
+            if num_layers < 2:
+                raise ValueError("layer_skip_gate 需要 num_layers ≥ 2（第 0 层不跳）")
+            check_force('layer_skip', *self.layer_skip_force)
+            self.layer_skip_routers = nn.ModuleList([nn.Linear(embedding_dim, 1) for _ in range(num_layers - 1)])
+            for r in self.layer_skip_routers:
+                nn.init.zeros_(r.weight)
+                nn.init.constant_(r.bias, 3.0)
+            self.gate_costs['layer_skip'] = float(layer_skip_cost) * (num_layers - 1)
+        # R68 注意力头开关 / R69 VRC 本层开关：静态 z，见 mixers.enable_head_gate / enable_vrc_gate；
+        # 成本 attn_head_gate_cost / vrc_gate_cost 均为每层单价（头开关在本层各头间平分）
+        attn_mods = [m for m in self.modules() if isinstance(m, SlidingWindowCausalSelfAttention)]
+        self._head_gate_layers: List[SlidingWindowCausalSelfAttention] = []
+        self._vrc_gate_layers: List[SlidingWindowCausalSelfAttention] = []
+        if attn_head_gate:
+            for m in attn_mods:
+                m.enable_head_gate(attn_head_force_open, attn_head_force_close)
+                self._head_gate_layers.append(m)
+            if not self._head_gate_layers:
+                raise ValueError("attn_head_gate 需要 SlidingWindowCausalSelfAttention 层")
+            self.gate_costs['head'] = float(attn_head_gate_cost) * len(self._head_gate_layers)
+        if vrc_gate:
+            for m in attn_mods:
+                if m.value_relative_coding_enabled:
+                    m.enable_vrc_gate(vrc_force_open, vrc_force_close)
+                    self._vrc_gate_layers.append(m)
+            if not self._vrc_gate_layers:
+                raise ValueError("vrc_gate 需要 value_relative_coding=True")
+            self.gate_costs['vrc'] = float(vrc_gate_cost) * len(self._vrc_gate_layers)
 
         # R36-1: grad_ckpt_auto 启发式——小模型激活内存低，重算纯浪费计算
         if self.grad_ckpt_auto and self.gradient_checkpointing:
@@ -1275,7 +1361,29 @@ class TransformerModel(nn.Module):
             controller_gate=cfg.controller_gate,
             controller_gate_cost=cfg.controller_gate_cost,
             controller_gate_hard=cfg.controller_gate_hard,
+            controller_gate_force_open=cfg.controller_gate_force_open,
+            controller_gate_force_close=cfg.controller_gate_force_close,
+            controller_update_gate=cfg.controller_update_gate,
+            controller_update_cost=cfg.controller_update_cost,
+            controller_update_force_open=cfg.controller_update_force_open,
+            controller_update_force_close=cfg.controller_update_force_close,
             controller_signal_norm=cfg.controller_signal_norm,
+            attn_soft_window=cfg.attn_soft_window,
+            attn_soft_window_tau=cfg.attn_soft_window_tau,
+            attn_soft_window_jitter=cfg.attn_soft_window_jitter,
+            attn_window_cost=cfg.attn_window_cost,
+            layer_skip_gate=cfg.layer_skip_gate,
+            layer_skip_cost=cfg.layer_skip_cost,
+            layer_skip_force_open=cfg.layer_skip_force_open,
+            layer_skip_force_close=cfg.layer_skip_force_close,
+            attn_head_gate=cfg.attn_head_gate,
+            attn_head_gate_cost=cfg.attn_head_gate_cost,
+            attn_head_force_open=cfg.attn_head_force_open,
+            attn_head_force_close=cfg.attn_head_force_close,
+            vrc_gate=cfg.vrc_gate,
+            vrc_gate_cost=cfg.vrc_gate_cost,
+            vrc_force_open=cfg.vrc_force_open,
+            vrc_force_close=cfg.vrc_force_close,
         )
 
     def set_enhancements_active(self, spec):
@@ -1386,6 +1494,7 @@ class TransformerModel(nn.Module):
 
         与 compute_complexity（结构成本，和输入无关）分开：这里随输入变，只罚本步真正跑了的门；
         本步没有门登记（门控关 / 交替训练的 Controller 关步）返回 None。
+        R65 软窗口另加 Σ_层 attn_window_cost/层数·mean_h(w_h)/max_seq_length（不含训练抖动）。
         """
         total: Optional[torch.Tensor] = None
         for name, g in self._gate_values.items():
@@ -1393,7 +1502,18 @@ class TransformerModel(nn.Module):
             if cost > 0:
                 term = cost * g.float().mean()
                 total = term if total is None else total + term
+        if self._soft_window_layers and self.attn_window_cost > 0:
+            per = self.attn_window_cost / (len(self._soft_window_layers) * max(self.max_seq_length, 1))
+            term = per * sum(m.soft_window_widths().mean() for m in self._soft_window_layers)
+            total = term if total is None else total + term
         return total
+
+    def soft_window_mean(self) -> Optional[float]:
+        """R65：各软窗口层各头窗口宽的平均（日志用，会同步）；没开软窗口返回 None。"""
+        if not self._soft_window_layers:
+            return None
+        with torch.no_grad():
+            return float(torch.stack([m.soft_window_widths().mean() for m in self._soft_window_layers]).mean())
 
     @staticmethod
     def _ctrl_sig_norm(t: torch.Tensor, log_scale: torch.Tensor) -> torch.Tensor:
@@ -1414,8 +1534,8 @@ class TransformerModel(nn.Module):
         for m in self.modules():
             if isinstance(m, SlidingWindowCausalSelfAttention):
                 m.kv_window_trim = on
-                n += int(on and m.window > 0 and not m.retrieval_full and not m.rel_bias
-                         and not m.mla_kv_enabled)
+                n += int(on and (m.window > 0 or m.soft_window) and not m.retrieval_full
+                         and not m.rel_bias and not m.mla_kv_enabled)
         self._kv_window_trim = on
         return n
 
@@ -1731,6 +1851,13 @@ class TransformerModel(nn.Module):
         ctrl_gate_pending = self.controller_gate_enabled and self.controller_enabled and self._rt_controller
         self._ctrl_gate_last = None
         self._gate_values = {}
+        if self.controller_enabled and self._rt_controller and ctrl_signals.update_prob is not None:
+            self._gate_values['ctrl_update'] = ctrl_signals.update_prob  # R66 成本按更新概率罚
+        if self._head_gate_layers:
+            self._gate_values['head'] = torch.sigmoid(torch.stack([m.head_gate_z for m in self._head_gate_layers]))
+        if self._vrc_gate_layers:
+            self._gate_values['vrc'] = torch.sigmoid(torch.cat([m.vrc_gate_z for m in self._vrc_gate_layers]))
+        layer_skip_p: List[torch.Tensor] = []
 
         # 第十一轮：跨层稀疏路由——收集每层输出供后续层 top-k 路由（残差注入）。
         # 仅 cross_layer_routing=True 且 num_layers>1 时启用（cross_router 已在 __init__ 创建）。
@@ -1804,7 +1931,8 @@ class TransformerModel(nn.Module):
                 ctrl_gate_pending = False
                 z = self.controller_gate_proj(x)
                 p_gate = torch.sigmoid(z)
-                log_g = torch.nn.functional.logsigmoid(z)
+                # = logsigmoid(z)；DML 没有 log_sigmoid_forward，会回退 CPU（10-20 实测告警），softplus 不回退
+                log_g = -torch.nn.functional.softplus(-z)
                 if self.controller_gate_hard:
                     # R61：训练 Gumbel-sigmoid 采样，评测确定性 z>0；前向 0/1，反向走 sigmoid 梯度（直通）
                     if self.training:
@@ -1817,6 +1945,14 @@ class TransformerModel(nn.Module):
                     log_g = (h - 1.0) * 30.0 + (log_g - log_g.detach())  # 开 0 / 关 −30，梯度同软门
                 else:
                     ctrl_g = p_gate
+                fo, fc = self.controller_gate_force_open, self.controller_gate_force_close
+                if self.training and fo + fc > 0:
+                    # R64：逐位置 fo 概率强制开、fc 概率强制关；前向改成 1/0（记忆列 0/−30），反向梯度不变
+                    r = torch.rand_like(z)
+                    force = (r < fo + fc).to(z.dtype)
+                    tgt = (r < fo).to(z.dtype)
+                    ctrl_g = ctrl_g + force * (tgt - ctrl_g.detach())
+                    log_g = log_g + force * ((tgt - 1.0) * 30.0 - log_g.detach())
                 self._ctrl_gate_last = ctrl_g
                 self._gate_values['controller'] = p_gate  # 成本按开门概率罚（硬开关时也是）
                 if ctrl_direction is not None:
@@ -1875,9 +2011,15 @@ class TransformerModel(nn.Module):
             ssm_past_conv_state = ssm_conv_states[i] if use_cache else None
             # block 内部仍用旧元组接口（TransformerBlock.forward 未改），传入 block_states[i].to_tuple()
             # R42: ctrl_mem_kv 注入 block（合并到 MemoryBank mem_kv 或单独使用）
+            x_in = x
             x, present = block(x, block_states[i].to_tuple() if block_states[i] is not None else None,
                                use_cache, start_pos, ssm_past_state, ssm_past_conv_state, memory,
                                controller_mem_kv=ctrl_mem_kv)
+            if self.layer_skip_routers is not None and i > 0:  # R67 逐 token 跳层
+                g_ls, p_ls = hard_gate(self.layer_skip_routers[i - 1](x_in).squeeze(-1), self.training,
+                                       *self.layer_skip_force)
+                layer_skip_p.append(p_ls)
+                x = x_in + g_ls.unsqueeze(-1).to(x.dtype) * (x - x_in)
             presents.append(BlockState.from_tuple(present))
             # R36-6: 累积 MoE 辅助损失（仅 MoE 层 + 训练期；MoELayer.forward 已计算 last_*_loss）
             if (self.moe_enabled and self.training and i in self.moe_layer_set
@@ -1939,6 +2081,8 @@ class TransformerModel(nn.Module):
                         # 提前返回 exit logits（不经过 ln_f/output_head/ngram_fusion，raw 早退 logits）
                         # presents 仅含已处理层（0..i），use_cache=False 不返回 presents
                         return exit_logits
+        if layer_skip_p:
+            self._gate_values['layer_skip'] = torch.stack(layer_skip_p)
         x = self.ln_f(x)
         # 阶段8.1：n-gram 神经融合——z_neural + g_t·ngram_vec。ngram_vec 是固定统计缓冲
         # （.detach() 不引梯度，主干 z_neural 仍吃完整 CE 梯度、不被缩放 → 不塌缩）。

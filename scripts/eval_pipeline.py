@@ -74,6 +74,8 @@ def plan(a):
     gen_len = getattr(a, "gen_max_length", None)
     if gen_len is not None:
         gen_cmd += ["--max-length", str(gen_len)]
+    if getattr(a, "gate_mark", False):
+        gen_cmd += ["--gate-mark"]
     # 改了续写长度时 gen_cmp 不带入基线样本，盲评也不放基线
     models = ([] if gen_len is not None else [BASE]) + cmp_ + new
     # --blind-off r58：把 r58 的 controller=off 样本当作模型 r58off 一起盲评（超 4 个先去基线）
@@ -109,6 +111,7 @@ def main(argv=None):
         "--blind-off", action="append", default=[],
         help="把该模型 controller=off 的样本作为 <模型>off 加进盲评，可多次",
     )
+    ap.add_argument("--gate-mark", action="store_true", help="传给 gen_cmp：记逐 token 门值并标注")
     ap.add_argument("--skip-eval", action="store_true")
     ap.add_argument("--force", action="store_true", help="已有输出也重跑")
     ap.add_argument("--dry-run", action="store_true")
