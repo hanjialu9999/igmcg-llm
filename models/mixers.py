@@ -7,7 +7,7 @@ import torch.nn.functional as F
 from torch.nn.functional import scaled_dot_product_attention
 from torch.utils.checkpoint import checkpoint
 from models.constants import MASK_FILL_VALUE, ROPE_BASE
-from models.hard_gate import check_force, hard_gate
+from models.hard_gate import check_force, hard_gate, softplus_safe
 from models.norms import RMSNorm
 from models.rope import RotaryEmbedding
 from models.memory import MemoryBank
@@ -489,8 +489,8 @@ class SlidingWindowCausalSelfAttention(nn.Module, EnhancementsMixin):
         if self.training and self.soft_window_jitter > 0:
             # CPU torch RNG：随 manual_seed 可复现，checkpoint 重算时随 RNG 状态一起还原
             w = w * (1.0 + self.soft_window_jitter * (2.0 * torch.rand(()).item() - 1.0))
-        # = logsigmoid；DML 没有 log_sigmoid_forward 会回退 CPU，softplus 不回退
-        bias = -F.softplus((d - w.view(1, -1, 1, 1)) / self.soft_window_tau)
+        # = logsigmoid；softplus_safe：(d−w)/τ 远超 88 时 DML softplus 反向出 nan
+        bias = -softplus_safe((d - w.view(1, -1, 1, 1)) / self.soft_window_tau)
         if mem_cols > 0:
             bias = bias * (torch.arange(Tkv, device=dev) >= mem_cols).to(bias.dtype)
         return bias

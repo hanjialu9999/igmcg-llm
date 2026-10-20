@@ -172,7 +172,8 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
                  skip_batches=0, checkpoint_dir=None, checkpoint_percents=(),
                  checkpoint_meta=None, initial_eff_step=0,
                  controller_active=True, use_foreach_norm_clip=False, lr_total_eff=None,
-                 tbptt=False):
+                 tbptt=False, nan_guard=False, gate_bypass_frac=0.0, gate_cost_ramp_frac=0.0,
+                 diag_every=0):
     """Train one epoch with warmup, gradient accumulation and mixed precision.
 
     - warmup_steps: 预热步数。若 <1 则按"占 LR 调度总有效步数的比例"解释（如 0.1=前 10% 步预热）。
@@ -193,6 +194,14 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
       training.use_foreach_norm_clip，默认关），省 ~5ms/步的 Python 循环。
     - tbptt: 10-20（training.tbptt）控制器状态跨 batch 携带（截断 BPTT，梯度不跨段）；
       dataloader 须是 LaneBatchSampler（第 b 行前后两批是流里相邻两段）。resume 跳批后从零状态起。
+    - nan_guard: 10-20（training.nan_guard，默认关）梯度总范数非有限时不更新（每步多一次同步），
+      该步 loss 不计入均值；首次把本步 batch、更新前权重、坏梯度参数名存 checkpoint_dir/nan_dump.pt。
+      起因：r64 第 ~489 步 loss NaN，AdamW 吃进 NaN 梯度后权重全坏。
+    - gate_bypass_frac / gate_cost_ramp_frac：10-21 R70 先学会再学省（training.controller_gate_bypass_frac /
+      gate_cost_ramp_frac）。进度 frac=eff_step/total_eff < bypass 时控制器门恒开、不罚；之后门成本系数
+      从 0 线性升到 gate_cost_lambda，用 ramp 段进度（ramp=0 即一步到位）。进度按全程有效步算，跨 epoch 续接。
+    - diag_every：10-21（training.diag_every，默认 0 关）每 N 个 batch 打一行诊断：区间平均 loss、区间最大
+      梯度范数、门 logit z 范围、门输入 RMS。起因：r64 第 ~1900 步 loss 突升，累计均值进度条看不出来。
     """
     model.train()
     loss_sum = 0.0  # 初始 float，首次 += loss.detach() 后自动提升为 GPU 张量，仅打印时 .item() 同步
@@ -223,10 +232,27 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
     optimizer.zero_grad(set_to_none=True)
     accumulated = 0
     eff_step = initial_eff_step
+    nan_skipped = 0
+    last_bad = False
+    diag = {'gn': None, 'loss_sum': 0.0, 'loss_count': 0}  # diag_every 区间累计（只在打印时同步）
+    has_bypass = gate_bypass_frac > 0 and hasattr(model, '_ctrl_gate_bypass')
+
+    def _nan_report():
+        bad = [n for n, p in model.named_parameters()
+               if p.grad is not None and not bool(torch.isfinite(p.grad).all().item())]
+        msg = (f"  [nan_guard] 第 {eff_step} 步梯度非有限（loss={float(loss.detach()):.4f}），跳过更新；"
+               f"坏梯度 {len(bad)} 个：{bad[:6]}")
+        (progress.write if progress is not None else print)(msg)
+        if nan_skipped == 1 and checkpoint_dir:
+            torch.save({'model': {k: v.detach().cpu() for k, v in model.state_dict().items()},
+                        'input_ids': input_ids.cpu(), 'target_ids': target_ids.cpu(),
+                        'igmcg_off': _igmcg_off, 'eff_step': eff_step, 'bad_grads': bad,
+                        'loss': float(loss.detach())},
+                       os.path.join(checkpoint_dir, 'nan_dump.pt'))
 
     def step_optimizer():
         """执行一次优化器步进（含 warmup 学习率 + 梯度裁剪），循环内与 epoch 末共用，避免逻辑分叉。"""
-        nonlocal eff_step, accumulated
+        nonlocal eff_step, accumulated, nan_skipped, last_bad
         eff_step += 1
         lr = compute_lr(eff_step, total_eff, warmup_target, base_lr,
                         eta_min, lr_schedule, wsd_decay_frac)
@@ -239,9 +265,16 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
             scaler.step(optimizer)
             scaler.update()
         else:
-            clip_grad_norm_dml(model.parameters(), max_norm=gradient_clip,
-                               foreach_norm=use_foreach_norm_clip)
-            optimizer.step()
+            total_norm = clip_grad_norm_dml(model.parameters(), max_norm=gradient_clip,
+                                            foreach_norm=use_foreach_norm_clip)
+            if diag_every > 0 and total_norm is not None:
+                diag['gn'] = total_norm.detach() if diag['gn'] is None else torch.maximum(diag['gn'], total_norm.detach())
+            last_bad = bool(nan_guard and total_norm is not None and not torch.isfinite(total_norm).item())
+            if last_bad:
+                nan_skipped += 1
+                _nan_report()
+            else:
+                optimizer.step()
         optimizer.zero_grad(set_to_none=True)
         accumulated = 0
 
@@ -293,6 +326,17 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
         # 跳过 Controller 前向 = 省完整 GatedDeltaNet 计算（层数=controller_layers，当前配置 1 层）。
         if not controller_active and model.controller_enabled:
             model._rt_controller = False
+        # R70 先学会再学省：按全程进度定本步门是否恒开；有 ramp 时门成本系数从 bypass 结束起线性升满
+        frac = eff_step / max(1, total_eff)
+        if has_bypass:
+            model._ctrl_gate_bypass = frac < gate_bypass_frac
+        lam = gate_cost_lambda
+        if gate_cost_ramp_frac > 0:
+            lam = gate_cost_lambda * min(1.0, max(0.0, (frac - gate_bypass_frac) / gate_cost_ramp_frac))
+        diag_now = diag_every > 0 and (actual_idx + 1) % diag_every == 0
+        if diag_every > 0:
+            # 每步都记（区间累计）：只在打印步记会被 enhancement_schedule 交替撞上控制器关步（r70 162 行全无 z）
+            model._gate_diag = True
 
         # 阶段8.7 IGMCG-SEL：训练期以 igmcg_sel_prob 概率整批强制关闭 IGMCG 引导（igate 归零），
         # 让模型学会"何时依赖 IGMCG、何时靠自身"——否则 use 门控恒开、无自决意义。
@@ -343,14 +387,14 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
                 loss = loss + complexity_lambda * comp
         # 10-20 R60：门成本罚 λ·Σ 单价·mean(g)（model.gate_cost_loss）。只进反向、不进显示的 loss，
         # 训练 loss 仍与不罚的轮次可比；本步没有门（Controller 关步）时为 None。
-        _gc = model.gate_cost_loss() if gate_cost_lambda > 0 and hasattr(model, 'gate_cost_loss') else None
+        _gc = model.gate_cost_loss() if lam > 0 and hasattr(model, 'gate_cost_loss') else None
         _gm = model.gate_means() if hasattr(model, 'gate_means') else {}
         for _gk, _gv in _gm.items():
             gate_sum[_gk] = gate_sum.get(_gk, 0.0) + _gv
             gate_count[_gk] = gate_count.get(_gk, 0) + 1
 
         # Scale loss for gradient accumulation, then backward
-        scaled = (loss if _gc is None else loss + gate_cost_lambda * _gc) / grad_accum_steps
+        scaled = (loss if _gc is None else loss + lam * _gc) / grad_accum_steps
         if scaler is not None:
             scaler.scale(scaled).backward()
         else:
@@ -364,9 +408,28 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
 
         # 累加损失：始终用 GPU 张量累加，仅在打印时才 .item() 同步
         # R38: .float() 保证 fp32 累加（bf16/fp16 下长 epoch 尾数不漂移）
-        loss_sum = loss_sum + loss.detach().float()
-        loss_count += 1
+        if not (last_bad and accumulated == 0):  # 刚被 nan_guard 跳过的那步不计
+            loss_sum = loss_sum + loss.detach().float()
+            loss_count += 1
+            if diag_every > 0:
+                diag['loss_sum'] = diag['loss_sum'] + loss.detach().float()
+                diag['loss_count'] += 1
         tokens_total += int(input_ids.numel())
+        if diag_now:
+            msg = f"  [diag] step {eff_step} loss {float(diag['loss_sum']) / max(1, diag['loss_count']):.4f}"
+            if diag['gn'] is not None:
+                msg += f" gn_max {float(diag['gn']):.3g}"
+            dv = getattr(model, '_gate_diag_vals', None)
+            if dv is not None:
+                msg += f" z[{float(dv[0]):.1f}, {float(dv[1]):.1f}] x_rms {float(dv[2]):.2f}"
+                model._gate_diag_vals = None
+            if has_bypass:
+                msg += f" bypass {int(model._ctrl_gate_bypass)}"
+            if gate_cost_lambda > 0:
+                msg += f" lam {lam:.4g}"
+            (progress.write if progress is not None else print)(msg)
+            sys.stdout.flush()  # stdout 重定向到文件时块缓冲，不 flush 要到训完才落盘
+            diag.update(gn=None, loss_sum=0.0, loss_count=0)
 
         if (actual_idx + 1) % 10 == 0 or actual_idx + 1 == total_steps:
             avg = (loss_sum / loss_count).item()  # 仅此处同步 DML→CPU
@@ -428,6 +491,14 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
                     p.grad.mul_(scale)
         step_optimizer()
 
+    # 复位 R70 运行期开关，验证 / 生成照常走门
+    if has_bypass:
+        model._ctrl_gate_bypass = False
+    if diag_every > 0:
+        model._gate_diag = False
+        model._gate_diag_vals = None
+    if nan_skipped:
+        print(f"  [nan_guard] 本 epoch 跳过 {nan_skipped} 步（梯度非有限）")
     return (loss_sum / loss_count).item() if loss_count else 0.0
 
 
@@ -908,6 +979,10 @@ def main(config_path='configs/pretrain.yaml', resume=False):
             igmcg_sel_prob=float(config['training'].get('igmcg_sel_prob', 0.0)),
             gate_cost_lambda=float(config['training'].get('gate_cost_lambda', 0.0)),
             tbptt=tbptt and tbptt_mode == 'full',
+            nan_guard=bool(config['training'].get('nan_guard', False)),
+            gate_bypass_frac=float(config['training'].get('controller_gate_bypass_frac', 0.0)),
+            gate_cost_ramp_frac=float(config['training'].get('gate_cost_ramp_frac', 0.0)),
+            diag_every=int(config['training'].get('diag_every', 0)),
             global_step=global_step,
             curriculum_total_steps=total_steps_all,
             # Step 级 checkpoint：在指定进度保存，支持全量训练中断续训

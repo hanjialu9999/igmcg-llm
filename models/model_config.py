@@ -268,6 +268,9 @@ class ModelConfig:
     controller_gate_hard: bool = False  # 10-20 R61：门改硬开关（前向 0/1；训练 Gumbel-sigmoid 采样 + 直通梯度，评测 z>0 定开关；关时记忆列 logits −30）；须 controller_gate
     controller_gate_force_open: float = 0.0  # 10-20 R64：训练时每位置以此概率强制门开（前向 1，梯度照旧走门的直通），给门和控制器探索信号
     controller_gate_force_close: float = 0.0  # 10-20 R64：训练时每位置以此概率强制门关（前向 0）；两者之和 ≤1，评测不生效
+    controller_gate_norm: bool = False  # 10-21 R70：门输入先逐位置 RMS 归一（r64 第 0 层输出 RMS 2.4→45.6，z 到 ±数千）
+    controller_gate_zcap: float = 0.0  # 10-21 R70：门 logit 软上限 z=c·tanh(z/c)（0=关）；饱和后梯度消失，直通梯度推不爆 z
+    controller_gate_bias_init: float = 0.0  # 10-21 R70：门 bias 初值（先学会再学省：常开期门不参与，结束时从 sigmoid(b) 起步）
     controller_update_gate: bool = False  # 10-20 R66：控制器可学降频——逐位置硬开关，关的位置控制器不吃该 token、三路信号保持上一个更新位置的值（需 controller_chunk_scan）
     controller_update_cost: float = 0.3  # 10-20 R66：更新概率的成本单价（控制器每位置更新占整步算力比）
     controller_update_force_open: float = 0.0  # 10-20 R66：训练时每位置以此概率强制更新
@@ -485,6 +488,9 @@ class ModelConfig:
             controller_gate_hard=bool(mc.get('controller_gate_hard', False)),
             controller_gate_force_open=float(mc.get('controller_gate_force_open', 0.0)),
             controller_gate_force_close=float(mc.get('controller_gate_force_close', 0.0)),
+            controller_gate_norm=bool(mc.get('controller_gate_norm', False)),
+            controller_gate_zcap=float(mc.get('controller_gate_zcap', 0.0)),
+            controller_gate_bias_init=float(mc.get('controller_gate_bias_init', 0.0)),
             controller_update_gate=bool(mc.get('controller_update_gate', False)),
             controller_update_cost=float(mc.get('controller_update_cost', 0.3)),
             controller_update_force_open=float(mc.get('controller_update_force_open', 0.0)),

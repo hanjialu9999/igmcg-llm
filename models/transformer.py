@@ -28,7 +28,7 @@ from models.gates import (GateConfig, apply_direct, apply_sigmoid_scalar,
                           apply_linear_gate, convex_combine_scalar,
                           convex_combine_linear, apply_correction)
 from models.controller import ControllerModel, ControllerOutput
-from models.hard_gate import check_force, hard_gate
+from models.hard_gate import check_force, hard_gate, softplus_safe
 
 # 向后兼容：保留原模块级符号的外部可见性（其它模块仍从 models.transformer 导入）
 __all__ = [
@@ -741,6 +741,9 @@ class TransformerModel(nn.Module):
                    controller_gate_hard: bool = False,
                    controller_gate_force_open: float = 0.0,
                    controller_gate_force_close: float = 0.0,
+                   controller_gate_norm: bool = False,
+                   controller_gate_zcap: float = 0.0,
+                   controller_gate_bias_init: float = 0.0,
                    controller_update_gate: bool = False,
                    controller_update_cost: float = 0.3,
                    controller_update_force_open: float = 0.0,
@@ -1126,6 +1129,19 @@ class TransformerModel(nn.Module):
             if (min(self.controller_gate_force_open, self.controller_gate_force_close) < 0
                     or self.controller_gate_force_open + self.controller_gate_force_close > 1):
                 raise ValueError("controller_gate_force_open/close 须 ≥0 且和 ≤1")
+        # 10-21 R70：门输入 RMS 归一 + logit 软上限（r64 直通梯度把 z 推到 ±数千、第 0 层输出炸）；
+        # bias 初值；_ctrl_gate_bypass 由训练循环按进度置位（先学会再学省：常开期门恒开、不罚）
+        self.controller_gate_norm = bool(controller_gate_norm)
+        self.controller_gate_zcap = float(controller_gate_zcap)
+        self.controller_gate_bias_init = float(controller_gate_bias_init)
+        if (self.controller_gate_norm or self.controller_gate_zcap != 0
+                or self.controller_gate_bias_init != 0) and not self.controller_gate_enabled:
+            raise ValueError("controller_gate_norm/zcap/bias_init 需要 controller_gate=True")
+        if self.controller_gate_zcap < 0:
+            raise ValueError("controller_gate_zcap 须 ≥0")
+        self._ctrl_gate_bypass = False
+        self._gate_diag = False  # 训练循环置位时本步记门诊断（z 范围、门输入 RMS）到 _gate_diag_vals
+        self._gate_diag_vals = None
         # 10-20 R61：信号定模长——direction、FiLM γ/β 逐位置 RMS 归一后乘 exp(可学对数标量)，init 0.1；
         # 每位置的强弱只能靠门调，不能靠缩放信号（r59 门 0.017 × 信号 ×13 的尺度简并）
         self.controller_signal_norm = self.controller_enabled and bool(controller_signal_norm)
@@ -1363,6 +1379,9 @@ class TransformerModel(nn.Module):
             controller_gate_hard=cfg.controller_gate_hard,
             controller_gate_force_open=cfg.controller_gate_force_open,
             controller_gate_force_close=cfg.controller_gate_force_close,
+            controller_gate_norm=cfg.controller_gate_norm,
+            controller_gate_zcap=cfg.controller_gate_zcap,
+            controller_gate_bias_init=cfg.controller_gate_bias_init,
             controller_update_gate=cfg.controller_update_gate,
             controller_update_cost=cfg.controller_update_cost,
             controller_update_force_open=cfg.controller_update_force_open,
@@ -1609,7 +1628,7 @@ class TransformerModel(nn.Module):
         # R59 controller_gate_proj: weight=0, bias=0 → g=0.5
         if getattr(self, 'controller_gate_enabled', False):
             nn.init.zeros_(self.controller_gate_proj.weight)
-            nn.init.zeros_(self.controller_gate_proj.bias)
+            nn.init.constant_(self.controller_gate_proj.bias, self.controller_gate_bias_init)
         # cross_ssm_proj.weight=0（弱注入，开始时不影响模型）
         if self.cross_ssm_transfer and hasattr(self, 'cross_ssm_proj'):
             nn.init.zeros_(self.cross_ssm_proj.weight)
@@ -1929,10 +1948,21 @@ class TransformerModel(nn.Module):
             # R59：第 0 层输出算总门 g (B,T,1)；direction ×g 加到第 1 层输入，之后各层 FiLM / mem_kv 共用 g
             if ctrl_gate_pending and i == 1:
                 ctrl_gate_pending = False
-                z = self.controller_gate_proj(x)
+                gin = x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + 1e-6) if self.controller_gate_norm else x
+                z = self.controller_gate_proj(gin)
+                if self.controller_gate_zcap > 0:  # R70：|z|→c 时梯度→0，直通梯度不能再把 z 推到无界
+                    z = self.controller_gate_zcap * torch.tanh(z / self.controller_gate_zcap)
+                if self._gate_diag:
+                    # 区间累计（训练循环打印后清空）：z 取最小 / 最大，门输入 RMS 取最大；只存张量不同步
+                    zd = z.detach()
+                    cur = (zd.min(), zd.max(), x.detach().pow(2).mean().sqrt())
+                    prev = self._gate_diag_vals
+                    self._gate_diag_vals = cur if prev is None else (
+                        torch.minimum(prev[0], cur[0]), torch.maximum(prev[1], cur[1]),
+                        torch.maximum(prev[2], cur[2]))
                 p_gate = torch.sigmoid(z)
-                # = logsigmoid(z)；DML 没有 log_sigmoid_forward，会回退 CPU（10-20 实测告警），softplus 不回退
-                log_g = -torch.nn.functional.softplus(-z)
+                # = logsigmoid(z)；softplus_safe：DML softplus 反向在输入 >88 出 nan（r64 z 到 −91.8）
+                log_g = -softplus_safe(-z)
                 if self.controller_gate_hard:
                     # R61：训练 Gumbel-sigmoid 采样，评测确定性 z>0；前向 0/1，反向走 sigmoid 梯度（直通）
                     if self.training:
@@ -1953,8 +1983,13 @@ class TransformerModel(nn.Module):
                     tgt = (r < fo).to(z.dtype)
                     ctrl_g = ctrl_g + force * (tgt - ctrl_g.detach())
                     log_g = log_g + force * ((tgt - 1.0) * 30.0 - log_g.detach())
+                if self._ctrl_gate_bypass:
+                    # R70 先学会再学省：常开期门前向恒开（= r58 常开）、门参数无梯度、不罚成本
+                    ctrl_g = torch.ones_like(ctrl_g)
+                    log_g = torch.zeros_like(log_g)
                 self._ctrl_gate_last = ctrl_g
-                self._gate_values['controller'] = p_gate  # 成本按开门概率罚（硬开关时也是）
+                if not self._ctrl_gate_bypass:
+                    self._gate_values['controller'] = p_gate  # 成本按开门概率罚（硬开关时也是）
                 if ctrl_direction is not None:
                     x = x + ctrl_g * ctrl_direction
                 if ctrl_mem_kv is not None:

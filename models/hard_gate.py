@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Tuple
 
 import torch
+import torch.nn.functional as F
 
 
 def _rand(z: torch.Tensor, cpu_noise: bool) -> torch.Tensor:
@@ -35,6 +36,16 @@ def hard_gate(z: torch.Tensor, training: bool, force_open: float = 0.0,
         tgt = (r < force_open).to(z.dtype)
         g = g + force * (tgt - g.detach())
     return g, p
+
+
+def softplus_safe(x: torch.Tensor) -> torch.Tensor:
+    """= F.softplus(x)。x>20 直接取 x，与 CPU softplus 默认 threshold=20 同式，CPU 前向反向逐位不变。
+
+    10-20 实测 DML softplus 反向在 x>~88 返回 nan（CPU 为 1）：r64 门 z 到 −91.8 后，
+    log g = -softplus(-z) 让约一半的步梯度非有限（nan_guard 跳过 504 步）。DML 没有 log_sigmoid_forward
+    （会回退 CPU），所以 logsigmoid 一律写成 -softplus_safe(-x)。
+    """
+    return torch.where(x > 20.0, x, F.softplus(x.clamp(max=20.0)))
 
 
 def check_force(name: str, force_open: float, force_close: float) -> None:
