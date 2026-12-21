@@ -2309,16 +2309,12 @@ def test_input_highway_cache_parity():
     assert diff < 1e-4, f"input_highway cache parity diff={diff}"
 
 
-def test_input_highway_x0_cached_across_decode_steps():
-    """增量解码多步时 x0 应缓存首步值，且后续步 x0 mean-pool 对齐当前 x shape。
+def test_input_highway_x0_current_step_across_decode_steps():
+    """【2026-11-29 修正后语义】增量解码时 x0 恒为当前步 embedding，不再缓存首步 prompt mean-pool。
 
-    回归 bug 1：原实现 x0=x 每步重算，第二步开始 src 只 1 token，
-    input_highway 注入错误内容（单 token embedding 而非完整 prompt）。
-    修复 1：首步缓存 _cached_x0，后续步用缓存值。
-
-    回归 bug 2：后续步 x shape [B,1,D] 与 x0 shape [B,T_prompt,D] 不匹配，
-    直接 broadcast 会让 x 被放大到 [B,T_prompt,D] 破坏 cross_layer_routing stack。
-    修复 2：后续步取 x0 mean-pool 到 [B,1,D] 与当前 x 对齐。
+    原实现首步缓存 _cached_x0、后续步 mean-pool 注入，与训练期逐 token x0 注入语义不一致，
+    导致 r83a 生成乱码（loss 反而更低）。修正后任意步 x0=x，形状天然 [B,T,D]（T=1 无需广播），
+    不产生 _cached_x0；输出 shape 仍 [1,1,vocab]，cross_layer_routing stack 不崩。
     """
     m = _small(input_highway=True, num_layers=3)
     m.eval()
@@ -2330,19 +2326,11 @@ def test_input_highway_x0_cached_across_decode_steps():
                 g.bias.fill_(0.0)  # sigmoid(0)=0.5，让注入可见
     ids = torch.randint(0, 200, (1, 8))
     with torch.no_grad():
-        # 首步：缓存 x0
         out1, pres = m(ids, use_cache=True)
-        cached_x0_after_first = getattr(m, '_cached_x0', None)
-        assert cached_x0_after_first is not None, "首步未缓存 _cached_x0"
-        assert cached_x0_after_first.shape == (1, 8, 64), \
-            f"_cached_x0 shape 错误：{cached_x0_after_first.shape}"
-        # 后续步：_cached_x0 保持首步 shape，且不崩溃（cross_layer_routing stack 成功）
+        assert getattr(m, '_cached_x0', None) is None, "修正后不应再缓存 _cached_x0"
         next_tok = torch.tensor([[5]])
         out2, pres = m(next_tok, past_key_values=pres, use_cache=True)
-        cached_x0_after_second = getattr(m, '_cached_x0', None)
-        assert cached_x0_after_second.shape == (1, 8, 64), \
-            f"第二步后 _cached_x0 shape 错误：{cached_x0_after_second.shape}（应保持首步 (1,8,64)）"
-        # 输出 shape 应该是 [1, 1, vocab]（后续步单 token）
+        assert getattr(m, '_cached_x0', None) is None, "后续步不应产生 _cached_x0"
         logits2 = out2 if isinstance(out2, torch.Tensor) else out2[0]
         assert logits2.shape == (1, 1, 200), \
             f"后续步输出 shape 错误：{logits2.shape}（应为 (1,1,200)）"

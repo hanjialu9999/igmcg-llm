@@ -1,0 +1,58 @@
+{
+  "meta": {
+    "created": "2026-11-28 15:44:18",
+    "config": "configs/config_train_8k_r78b.yaml",
+    "model": "checkpoints_train_8k_r78b/final_model.pt",
+    "model_sha256_16": "8b2be9d5ad681b15",
+    "vocab": "checkpoints_train_8k_r78b/vocab.json",
+    "device": "cpu",
+    "torch": "2.4.1+cpu",
+    "seed": 42,
+    "batch_size": 6,
+    "max_seqs": 240,
+    "val_sequences": 240,
+    "modes": [
+      "tf",
+      "prefix",
+      "incremental"
+    ],
+    "controller": "off",
+    "controller_direction": true,
+    "char_merge_incremental_buffer": true,
+    "value_relative_safe_pow": true,
+    "value_relative_safe_pow_modules": 4,
+    "n_params": 6897504,
+    "pad_idx": 0,
+    "total_seconds": 1164.7
+  },
+  "ppl": {
+    "tf": {
+      "nll_sum": 251088.04248,
+      "tokens": 61440,
+      "loss": 4.086719,
+      "ppl": 59.544233,
+      "elapsed_s": 6.05
+    },
+    "prefix": {
+      "nll_sum": 251088.042187,
+      "tokens": 61440,
+      "loss": 4.086719,
+      "ppl": 59.544232,
+      "elapsed_s": 976.1
+    },
+    "incremental": {
+      "nll_sum": 251088.042129,
+      "tokens": 61440,
+      "loss": 4.086719,
+      "ppl": 59.544232,
+      "elapsed_s": 112.29
+    }
+  },
+  "diff": {
+    "tf_minus_prefix_loss": 0.0,
+    "tf_over_prefix_ppl": 1.0,
+    "prefix_minus_incremental_loss": 0.0,
+    "tf_minus_incremental_loss": 0.0
+  },
+  "generation": []
+}

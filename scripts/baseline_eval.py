@@ -52,9 +52,18 @@ DEFAULT_PROMPTS = [
     '我叫',
 ]
 # 生成参数写死在 JSON 里（与 H4 的 prompt 分支缺省一致），避免"基准没记参数"这种低级返工
+# 【历史口径，勿改】r45 基线 / 历史复现专用；新口径见 NEW_GEN_PARAMS。
 GEN_PARAMS = {
     'max_length': 30, 'temperature': 0.8, 'top_k': 50,
     'repetition_penalty': 1.4, 'min_length': 3, 'eos_penalty': -5.0,
+}
+# 【2026-11-30 13:15 用户拍板】盲评 / 生成测试默认口径：
+# 256 上限 + eos0 自然停 + top_p0.95 + 无惩罚(rep1.0) + 采样温度1.0
+# + 关闭 top_k(0) + min_p0.05 兜底（保住关闭 top_k 后长度/多样性不跑飞）。
+NEW_GEN_PARAMS = {
+    'max_length': 256, 'temperature': 1.0, 'top_k': 0,
+    'top_p': 0.95, 'min_p': 0.05,
+    'repetition_penalty': 1.0, 'min_length': 3, 'eos_penalty': 0.0,
 }
 
 

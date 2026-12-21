@@ -44,13 +44,28 @@ def ns(**kw):
     return argparse.Namespace(**d)
 
 
+def test_gen_defaults_new_and_legacy():
+    d = eval_pipeline.gen_defaults()
+    assert (d["max_length"], d["eos_penalty"], d["top_p"], d["repetition_penalty"]) == (256, 0.0, 0.95, 1.0)
+    assert (d["top_k"], d["min_p"], d["temperature"]) == (0, 0.05, 1.0)
+    ld = eval_pipeline.gen_defaults(legacy=True)
+    assert (ld["max_length"], ld["eos_penalty"], ld["top_p"], ld["repetition_penalty"]) == (30, -5.0, 1.0, 1.4)
+    assert (ld["top_k"], ld["min_p"]) == (50, 0.0)
+
+
 def test_plan_tag_and_gen_out():
     pl = eval_pipeline.plan(ns())
     assert pl["tag"] == "_r55"
     assert pl["gen_out"] == "baselines/pack_20261005/r47_r55_gen.json"
     assert pl["gen_cmd"][1] == "scripts/gen_cmp.py"
     assert pl["gen_cmd"][2] == "baselines/pack_20261005/r47_r55_gen.json"
-    assert pl["gen_cmd"][3:] == ["r47", "r55"]
+    assert pl["gen_cmd"][3:] == ["r47", "r55"]  # 缺省新口径由 gen_cmp 默认生效，不再透传参数
+    assert pl["blind_models"] == ["r47", "r55"]  # 新口径与 r45 旧 ref 不可比，不带基线
+
+
+def test_plan_legacy_keeps_base():
+    pl = eval_pipeline.plan(ns(gen_legacy=True))
+    assert "--legacy" in pl["gen_cmd"]
     assert pl["blind_models"] == ["r45", "r47", "r55"]
 
 
@@ -61,8 +76,14 @@ def test_plan_gen_max_length():
     assert "--max-length" not in eval_pipeline.plan(ns())["gen_cmd"]
 
 
+def test_plan_gen_topk_minp():
+    pl = eval_pipeline.plan(ns(gen_top_k=50, gen_min_p=0.05, gen_temperature=1.0))
+    assert pl["gen_cmd"][-6:] == ["--top-k", "50", "--min-p", "0.05", "--temperature", "1.0"]
+    assert pl["blind_models"] == ["r47", "r55"]
+
+
 def test_plan_blind_off():
-    assert eval_pipeline.plan(ns(blind_off=["r55"]))["blind_models"] == ["r45", "r47", "r55", "r55off"]
+    assert eval_pipeline.plan(ns(blind_off=["r55"]))["blind_models"] == ["r47", "r55", "r55off"]
     pl = eval_pipeline.plan(ns(blind_off=["r55", "r47"]))
     assert pl["blind_models"] == ["r47", "r55", "r55off", "r47off"]
 

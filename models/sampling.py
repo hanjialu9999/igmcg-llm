@@ -33,12 +33,16 @@ def sample_next_token(logits_t: torch.Tensor, *, temperature: float,
                       raw_logits: Optional[torch.Tensor] = None,
                       temperature_applied: bool = False,
                       bos_id: Optional[int] = None,
-                      top_p: float = 1.0) -> Optional[int]:
+                      top_p: float = 1.0,
+                      min_p: float = 0.0) -> Optional[int]:
     """INT-2：单步采样单一事实来源——model.generate（单序列）与 generate.py 批量候选
     解码（_generate_candidates_batch）共用，消除两套采样循环公式漂移。
 
     流程：温度缩放 → 加性重复惩罚 → n-gram 先验叠加 → pad/sep/bos 屏蔽 → min_length/eos 处理
-    → top_k 截断 → top_p 截断 → 全 -inf 回退 → softmax → multinomial。
+    → top_k 截断 → min_p 截断(2026-11-30 新增) → top_p 截断 → 全 -inf 回退 → softmax → multinomial。
+
+    `min_p`：min-p 采样，阈值 = min_p × 当前分布最大概率，低于阈值的 token 屏蔽（至少留 1 个
+    最高概率 token）；默认 0.0 = 不截断（历史行为完全不变）。与 top_p 独立，可叠加使用。
 
     `top_p`：nucleus 截断，按概率从高到低保留到累计概率首次 ≥ top_p 的那个 token（至少留
     1 个）；默认 1.0 = 不截断（与加入前逐位一致）。贪心时 argmax 总在保留集内，不受影响。低置信（probs.max()<0.01）返回
@@ -73,6 +77,14 @@ def sample_next_token(logits_t: torch.Tensor, *, temperature: float,
         top_k_vals = torch.topk(lt, top_k)[0]
         threshold = top_k_vals[..., -1]
         lt[lt < threshold] = float('-inf')
+    if 0.0 < min_p < 1.0 and not torch.isinf(lt).all():
+        # min-p：相对最高概率的动态阈值，低概率长尾全部屏蔽，至少保留 argmax 一个。
+        mp_probs = torch.softmax(lt, dim=-1)
+        cutoff = min_p * mp_probs.max()
+        keep = mp_probs >= cutoff
+        if not bool(keep.any()):
+            keep[torch.argmax(mp_probs)] = True
+        lt[~keep] = float('-inf')
     if 0.0 < top_p < 1.0 and not torch.isinf(lt).all():
         sv, si = torch.sort(lt, descending=True)
         sp = torch.softmax(sv, dim=-1)

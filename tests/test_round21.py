@@ -303,11 +303,10 @@ def test_value_relative_coding_parity_nonzero_lambda():
 
 
 def test_x0_proj_not_stale_between_generate_calls():
-    """input_highway x0_proj 在不同 generate() 调用间不残留。
+    """【2026-11-29 修正后语义】input_highway 的 x0_proj 每步由当前 x 重算，不缓存、不跨调用残留。
 
-    回审修复：_cached_x0_proj 仅在增量解码后续步缓存，新序列首步必须清除。
-    原实现仅在 memory_enabled 时清除（在 if self.memory_enabled 块内），
-    导致 memory 关闭 + input_highway 开启时 x0_proj 跨序列残留。
+    旧实现缓存 _cached_x0_proj，memory 关闭时跨序列残留；修正后删掉缓存，
+    不同 prompt 的注入必然不同。这里用两个 prompt 的输出差异验证，并断言缓存属性不存在。
     """
     torch.manual_seed(42)
     m = _small(input_highway=True, num_layers=2)
@@ -319,17 +318,17 @@ def test_x0_proj_not_stale_between_generate_calls():
     x_a = torch.randint(0, 200, (1, 4))
     with torch.no_grad():
         out_a, past_a = m(x_a, use_cache=True)
-        m(x_a[:, -1:], past_key_values=past_a, use_cache=True)
-        proj_a = m._cached_x0_proj.clone()
+        step_a, past_a = m(x_a[:, -1:], past_key_values=past_a, use_cache=True)
+        assert getattr(m, '_cached_x0_proj', None) is None, "修正后不应缓存 _cached_x0_proj"
     # 第二次 generate（prompt B，同 batch_size）
     x_b = torch.randint(0, 200, (1, 4))
     with torch.no_grad():
         out_b, past_b = m(x_b, use_cache=True)
-        m(x_b[:, -1:], past_key_values=past_b, use_cache=True)
-        proj_b = m._cached_x0_proj.clone()
-    # 不同 prompt 应产生不同 x0_proj
-    assert not torch.allclose(proj_a, proj_b), \
-        "x0_proj 跨 generate() 残留——不同 prompt 应产生不同 x0_proj"
+        step_b, past_b = m(x_b[:, -1:], past_key_values=past_b, use_cache=True)
+        assert getattr(m, '_cached_x0_proj', None) is None, "修正后不应缓存 _cached_x0_proj"
+    # 不同 prompt 的注入/输出应不同（修正前靠缓存会残留相同 x0_proj）
+    assert not torch.allclose(out_a, out_b) or not torch.allclose(step_a, step_b), \
+        "不同 prompt 输出相同——疑似 input_highway 注入跨 generate() 残留"
 
 
 def test_alibi_dist_cache_bounded():

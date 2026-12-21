@@ -501,6 +501,19 @@ class SlidingWindowCausalSelfAttention(nn.Module, EnhancementsMixin):
             self._soft_trim = int(math.ceil(float(self.soft_window_widths().max()) + 10 * self.soft_window_tau))
         return self._soft_trim
 
+    # 2026-11-30 架构候选 A：块摘要注意力旁路（models/block_summary.py）
+    block_summary_enabled = False
+
+    def enable_block_summary(self, block_size: int = 8, sum_dim: int = 64, decay: float = 0.5,
+                             max_blocks: int = 128):
+        """给本层加一条粗粒度长程通道：每 block_size 个 token 一块取均值做 K/V，
+        当前 token 只对已结束的块做单头注意力（严格因果），输出零初始化投影后加回层输出。"""
+        from models.block_summary import BlockSummaryAttention
+        self.block_summary = BlockSummaryAttention(self.qkv.in_features, block_size=block_size,
+                                                   sum_dim=sum_dim, decay=decay,
+                                                   max_blocks=max_blocks)
+        self.block_summary_enabled = True
+
     # 10-20 R68 注意力头开关 / R69 VRC 本层开关：静态可学 z（init +3 ≈ 全开），models/hard_gate.py 硬开关 +
     # 训练随机强制开 / 关，评测取 z>0。采样在 attend 里（可能处在梯度检查点区内），噪声取 CPU。
     head_gate = False

@@ -1,0 +1,117 @@
+# 【R78B】= r77s + r65b 系 + 决策器 1->2 层（+267K，+4%）
+# 11-27 用户「测放大控制器能不能提升质量」；每组训完走完整三维评估（val+短盲评+长盲评+鲁棒），不只看 loss。
+model:
+  vocab_size: 12000
+  trim_vocab_to_actual: true
+  embedding_dim: 256
+  num_heads: 8
+  num_layers: 4
+  hidden_dim: 512
+  max_seq_length: 256
+  dropout: 0
+  tie_weights: true
+  gradient_checkpointing: false
+  rope_base: 10000.0
+  rope_max_len: 4096
+  mask_fill_value: -1e9
+  layer_plan: attn,attn,attn,attn
+  ssm_d_state: 16
+  ssm_d_inner_factor: 1
+  ssm_dt_rank: null
+  ssm_conv_kernel: 3
+  ssm_dt_proj_bias_init: 0.1
+  ssm_a_log_init_range:
+  - -1
+  - 1
+  ssm_D_init: 1.0
+  attn_window: 32
+  attn_soft_window: true
+  attn_soft_window_tau: 4.0
+  attn_soft_window_jitter: 0.25
+  attn_rel_bias: false
+  alibi: true
+  alibi_mem_offset: true
+  mixer: attn
+  char_merge: true
+  char_merge_kernel: 3
+  char_merge_dropout: 0.0
+  char_merge_incremental_buffer: true
+  rope_dim_fraction: 0.5
+  output_gate: true
+  zero_centered_norm: true
+  fuse_swiglu: true
+  yarn_scale: 2.0
+  yarn_beta: 0.1
+  yarn_orig_max_seq_length: 0
+  intra_hybrid_rope: true
+  intra_hybrid_ratio: 0.5
+  head_temp: true
+  value_relative_coding: true
+  value_relative_safe_pow: true
+  value_relative_matmul: true
+  gpas: true
+  gpas_alpha_init: 0.5
+  alibi_learnable: true
+  controller: true
+  controller_dim: 0
+  controller_heads: 0
+  controller_layers: 2
+  controller_mem_slots: 4
+  controller_direction: true
+  controller_film: true
+  controller_memory_compress: true
+  controller_direction_causal: true
+  controller_causal_memory: true
+  controller_chunk_scan: true
+  controller_gate: true
+  controller_gate_hard: true
+  controller_signal_norm: true
+training:
+  gate_cost_lambda: 0.03
+  batch_size: 6
+  epochs: 1
+  learning_rate: 0.003
+  nan_guard: true
+  optimizer: adamw
+  weight_decay: 0.0
+  gradient_clip: 1.0
+  warmup_steps: 10
+  early_stop_patience: 9999
+  label_smoothing: 0.0
+  cpu_threads: 4
+  checkpoint_percents:
+  - 0.25
+  - 0.5
+  - 0.8
+  precision: fp32
+  grad_accum_steps: 1
+  eta_min: 0.0
+  lr_schedule: wsd
+  wsd_decay_frac: 0.1
+  compile: false
+  use_foreach_norm_clip: false
+  enhancement_schedule:
+  - controller: true
+    qk_norm: true
+  - controller: false
+    qk_norm: true
+  - controller: true
+    qk_norm: false
+  - controller: false
+    qk_norm: false
+  controller_warmup_frac: 0.0
+data:
+  train_file: data/pretrain_corpus/merged_72k.txt
+  vocab_size: 12000
+  max_seq_length: 256
+  num_workers: 0
+  test_split: 0.1
+  pack: true
+  pack_max_train_chunks: 48600
+  pack_max_val_chunks: 600
+  drop_mojibake: true
+paths:
+  checkpoint_dir: checkpoints_train_8k_r78b
+  log_dir: logs_train_8k_r78b
+device: auto
+seed: 42

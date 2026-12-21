@@ -85,7 +85,9 @@ def test_gen_trace_real_model():
     with torch.no_grad():
         m.controller_gate_proj.weight.normal_(0, 2.0)
     tr = {}
-    c = gen_cmp.gen(m, v, "on", "T0.8", 0.8, 0, "今天", max_length=12, trace=tr)
+    # 门追踪用例显式走历史口径：新默认 eos0 自然停会让这个小模型立刻吐 EOS，ids 为空，
+    # 那是新口径预期行为；这里要的是「有生成 token 才能验门标注」，故 legacy=True。
+    c = gen_cmp.gen(m, v, "on", "T0.8", 0.8, 0, "今天", max_length=12, trace=tr, legacy=True)
     ids = tr["ids"][tr["n_prompt"]:]
     assert len(tr["gates"]) >= len(ids) > 0
     marked, plain, _ = gen_cmp.mark_gates(v, ids, tr["gates"][: len(ids)])
@@ -93,6 +95,6 @@ def test_gen_trace_real_model():
     assert marked.replace("〖", "").replace("〗", "").strip() == c
     assert not hasattr(m.__dict__, "generate") and "generate" not in m.__dict__   # 包装已撤
     tr2 = {}
-    gen_cmp.gen(m, v, "off", "T0.8", 0.8, 0, "今天", max_length=4, trace=tr2)
+    gen_cmp.gen(m, v, "off", "T0.8", 0.8, 0, "今天", max_length=4, trace=tr2, legacy=True)
     assert tr2 == {}                                       # 控制器关不记门
 

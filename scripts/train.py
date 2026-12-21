@@ -4,6 +4,7 @@ import shutil
 import math
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 import torch.optim as optim
 from torch.amp import autocast as torch_autocast, GradScaler
 import yaml
@@ -160,6 +161,67 @@ def clip_grad_norm_dml(params, max_norm, foreach_norm=False):
 _GATE_ABBR = {'controller': 'g', 'ctrl_update': 'u', 'layer_skip': 'ls', 'head': 'hd', 'vrc': 'vrc'}
 
 
+def token_reward_ce_ab(logits: torch.Tensor, targets: torch.Tensor, ignore_index: int,
+                       w_correct: float, w_wrong: float) -> torch.Tensor:
+    """按"答对/答错"两组权重加权的 CE（权重和归一）。
+
+    w_correct=w_wrong=1 时逐位等于普通 CE；w_correct>1 相当于奖励已答对的 token，
+    w_wrong>1 相当于加重答错的惩罚。两阶段课程（用户 2026-11-30：前期只奖励对的、
+    后期改成 2 倍惩罚）在训练循环里按运行准确率切换这两组权重即可，函数本身无状态。
+    """
+    ce = F.cross_entropy(logits, targets, ignore_index=ignore_index, reduction='none')
+    valid = targets != ignore_index
+    correct = logits.argmax(dim=-1) == targets
+    w = torch.where(correct, torch.full_like(ce, float(w_correct)),
+                    torch.full_like(ce, float(w_wrong)))
+    w = w * valid.to(ce.dtype)
+    return (ce * w).sum() / w.sum().clamp_min(1.0)
+
+
+def token_reward_ce(logits: torch.Tensor, targets: torch.Tensor, ignore_index: int,
+                    lam: float) -> torch.Tensor:
+    """对称奖惩 CE：等价 token_reward_ce_ab(1−λ, 1+λ)。
+
+    关键数学点：把 ±c **直接加到 loss 上**对梯度没有任何影响（常数平移导数为 0，
+    只有 argmax 的对错指示参与，而它对 logits 几乎处处导数为 0）。要真正改变学习，
+    奖惩必须**乘在梯度上**，即按"对/错"给每个 token 的 CE 加权；除以权重和是为了
+    保持整体梯度尺度（否则早期几乎全错时等于把学习率放大 1+λ 倍）。
+    """
+    return token_reward_ce_ab(logits, targets, ignore_index, 1.0 - float(lam), 1.0 + float(lam))
+
+
+def compute_token_loss(logits: torch.Tensor, targets: torch.Tensor, criterion, tr_cfg=None,
+                       lam: float = 0.0, state=None):
+    """按配置算主 CE：普通 / 对称奖励 λ / 两组权重（可带按准确率的两阶段切换）。
+
+    tr_cfg: {'w_correct','w_wrong','switch_acc','switch_w_correct','switch_w_wrong'}
+    state:  {'step','ema','switched'}，跨 batch 由调用方持有；只在 switch_acc>0 时更新。
+    返回 (loss, 本步是否刚切换)。每 20 步测一次批内 argmax 准确率（一次 GPU→CPU 同步）。
+    """
+    tgt = targets.view(-1)
+    if tr_cfg is not None:
+        if tr_cfg.get('switch_acc', 0) > 0 and not state['switched']:
+            state['step'] += 1
+            # 至少攒 3 次采样（step 1/21/41）再允许切换：单批准确率抖动大，
+            # p80 实测曾出现"第 0 步就切"（批内 41.6% vs held 38.1%），课程等于没跑。
+            if state['step'] % 20 == 1 and state['step'] >= 41:
+                with torch.no_grad():
+                    valid = tgt != criterion.ignore_index
+                    acc = float(((logits.argmax(dim=-1) == tgt).float() * valid).sum()
+                                / valid.sum().clamp_min(1))
+                state['ema'] = acc if state['ema'] is None else 0.9 * state['ema'] + 0.1 * acc
+                if state['ema'] >= tr_cfg['switch_acc']:
+                    state['switched'] = True
+                    wc, ww = tr_cfg['switch_w_correct'], tr_cfg['switch_w_wrong']
+                    return token_reward_ce_ab(logits, tgt, criterion.ignore_index, wc, ww), True
+        wc, ww = ((tr_cfg['switch_w_correct'], tr_cfg['switch_w_wrong']) if state['switched']
+                  else (tr_cfg['w_correct'], tr_cfg['w_wrong']))
+        return token_reward_ce_ab(logits, tgt, criterion.ignore_index, wc, ww), False
+    if lam > 0:
+        return token_reward_ce(logits, tgt, criterion.ignore_index, lam), False
+    return criterion(logits, tgt), False
+
+
 def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
                  warmup_steps=0, base_lr=0.0005, gradient_clip=1.0, scaler=None,
                  use_amp=True, autocast_dtype=torch.float32, grad_accum_steps=1,
@@ -173,7 +235,7 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
                  checkpoint_meta=None, initial_eff_step=0,
                  controller_active=True, use_foreach_norm_clip=False, lr_total_eff=None,
                  tbptt=False, nan_guard=False, gate_bypass_frac=0.0, gate_cost_ramp_frac=0.0,
-                 diag_every=0):
+                 diag_every=0, token_reward_lambda=0.0, token_reward_cfg=None):
     """Train one epoch with warmup, gradient accumulation and mixed precision.
 
     - warmup_steps: 预热步数。若 <1 则按"占 LR 调度总有效步数的比例"解释（如 0.1=前 10% 步预热）。
@@ -235,6 +297,7 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
     nan_skipped = 0
     last_bad = False
     diag = {'gn': None, 'loss_sum': 0.0, 'loss_count': 0}  # diag_every 区间累计（只在打印时同步）
+    tr_state = {'step': 0, 'ema': None, 'switched': False}  # 奖惩两阶段：批准确率 EMA 与切换标记
     has_bypass = gate_bypass_frac > 0 and hasattr(model, '_ctrl_gate_bypass')
 
     def _nan_report():
@@ -348,10 +411,16 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
         if use_amp and amp_device is not None:
             with torch_autocast(amp_device, dtype=autocast_dtype):
                 logits = model(input_ids, igmcg_force_off=_igmcg_off, targets=target_ids, **_st_kw).view(-1, model.vocab_size)
-                loss = criterion(logits, target_ids.view(-1))
+                loss, _tr_sw = compute_token_loss(logits, target_ids, criterion, token_reward_cfg,
+                                                  token_reward_lambda, tr_state)
         else:
             logits = model(input_ids, igmcg_force_off=_igmcg_off, targets=target_ids, **_st_kw).view(-1, model.vocab_size)
-            loss = criterion(logits, target_ids.view(-1))
+            loss, _tr_sw = compute_token_loss(logits, target_ids, criterion, token_reward_cfg,
+                                              token_reward_lambda, tr_state)
+        if _tr_sw:
+            (progress.write if progress is not None else print)(
+                f"[token_reward] 切到第二阶段 @eff_step={eff_step} "
+                f"acc_ema={tr_state['ema']:.3f}（阈值 {token_reward_cfg['switch_acc']}）")
         if tbptt and model._controller_state_out is not None:
             ctrl_state = [(S.detach(), z.detach()) for S, z in model._controller_state_out]
         # 第十四轮：层间对比绑定辅助损失——训练期 model._contrastive_loss 累积相邻层 (1-cos_sim)，
@@ -636,6 +705,21 @@ def main(config_path='configs/pretrain.yaml', resume=False):
             f"model.vocab_size={_model_vocab} 小于分词器词表大小 {len(vocab)}，token id 将越界。"
             f"请保证 data.vocab_size <= model.vocab_size"
             f"（当前 data.vocab_size={config['data']['vocab_size']}）。")
+
+    # 11-26 省参数第一步：白占修正。config 词表大于分词器实际词表时，
+    # embedding 与 tied output_head 会多出无用行（当前 12000 vs 11510，白占 490 行）。
+    # 11-27 修复：resume 时也必须应用——r77s/r78a 的 checkpoint 本身就是 trim 后的
+    # 11510 词表，若跳过则模型按 12000 构造，load_state_dict 会 size mismatch
+    # （embedding.weight / output_head.weight / controller.embedding.weight）。
+    # 旧模型（r65b/r76x）config 无 trim_vocab_to_actual 字段，不受影响。
+    if config['model'].get('trim_vocab_to_actual', False):
+        if _model_vocab != len(vocab):
+            print(
+                f"[省参数] model.vocab_size {_model_vocab} -> {len(vocab)}"
+                f"（按实际分词器词表构造 embedding / 输出头，避免白占）"
+                + ("（resume 续训）" if resume else "")
+            )
+            config['model']['vocab_size'] = len(vocab)
     
     # Split into train/validation
     if pack:
@@ -736,6 +820,22 @@ def main(config_path='configs/pretrain.yaml', resume=False):
         ignore_index=vocab.pad_idx,
         # label_smoothing=config['training'].get('label_smoothing', 0.1)  # 已移除：与 ignore_index 不兼容
     )
+    # 2026-11-30：奖惩权重（两阶段课程）。留空=不启用；只写 w 与 switch 之一都算启用。
+    _tr_wc = float(config['training'].get('token_reward_w_correct', 0.0) or 0.0)
+    _tr_ww = float(config['training'].get('token_reward_w_wrong', 0.0) or 0.0)
+    _tr_sacc = float(config['training'].get('token_reward_switch_acc', 0.0) or 0.0)
+    token_reward_cfg = None
+    if _tr_wc > 0 or _tr_ww > 0 or _tr_sacc > 0:
+        token_reward_cfg = dict(
+            w_correct=_tr_wc if _tr_wc > 0 else 1.0,
+            w_wrong=_tr_ww if _tr_ww > 0 else 1.0,
+            switch_acc=_tr_sacc,
+            switch_w_correct=float(config['training'].get('token_reward_switch_w_correct', 1.0)),
+            switch_w_wrong=float(config['training'].get('token_reward_switch_w_wrong', 2.0)),
+        )
+        print(f"TokenReward: 一阶段 wc={token_reward_cfg['w_correct']} ww={token_reward_cfg['w_wrong']}"
+              + (f" → 二阶段 acc≥{_tr_sacc} 时 wc={token_reward_cfg['switch_w_correct']} "
+                 f"ww={token_reward_cfg['switch_w_wrong']}" if _tr_sacc > 0 else "（不切换）"))
     # 优化器工厂：支持 DML 友好的 SGD（避免 AdamW 的 CPU lerp 回退税）
     # 配置键：training.optimizer ∈ {adamw(默认), sgd, adam}；sgd 另读 training.momentum(默认0.9)
     # （2026-09-29 撤掉 use_foreach_optimizer 开关：torch.optim.AdamW/Adam 的 foreach 默认值
@@ -791,6 +891,33 @@ def main(config_path='configs/pretrain.yaml', resume=False):
             eps=1e-8,
         )
         print(f"Optimizer: Adam(lr={config['training']['learning_rate']})")
+    elif opt_name == 'prodigy':
+        # 免学习率优化器（2026-11-30）：D-Adaptation 在线估步长，lr 只是整体缩放系数。
+        # 一旦启用，lr/warmup/lr_schedule/eta_min 四个旋钮全部失效并被覆盖成中性值，
+        # 避免后面的调度器把 lr 又调回 learning_rate。
+        from models.optim_prodigy import Prodigy
+        _plr = float(config['training'].get('prodigy_lr', 1.0))
+        _pbc = bool(config['training'].get('prodigy_bias_correction', False))
+        _psw = bool(config['training'].get('prodigy_safeguard_warmup', False))
+        _pdc = float(config['training'].get('prodigy_d_coef', 1.0))
+        _pd0 = float(config['training'].get('prodigy_d0', 1e-6))
+        optimizer = Prodigy(
+            _params,
+            lr=_plr,
+            betas=(0.9, 0.999),
+            weight_decay=config['training']['weight_decay'],
+            decouple=True,
+            use_bias_correction=_pbc,
+            safeguard_warmup=_psw,
+            d_coef=_pdc,
+            d0=_pd0,
+        )
+        config['training']['learning_rate'] = _plr
+        config['training']['warmup_steps'] = 0
+        config['training']['lr_schedule'] = 'constant'
+        config['training']['eta_min'] = 0.0
+        print(f"Optimizer: Prodigy(lr={_plr} 仅缩放, d0={_pd0}, d_coef={_pdc}, "
+              f"bias_correction={_pbc}, safeguard_warmup={_psw})  [免学习率]")
     else:
         optimizer = optim.AdamW(
             _params,
@@ -983,6 +1110,10 @@ def main(config_path='configs/pretrain.yaml', resume=False):
             gate_bypass_frac=float(config['training'].get('controller_gate_bypass_frac', 0.0)),
             gate_cost_ramp_frac=float(config['training'].get('gate_cost_ramp_frac', 0.0)),
             diag_every=int(config['training'].get('diag_every', 0)),
+            # 2026-11-30：对称奖惩 CE（对的 token 权重 1−λ、错的 1+λ，权重和归一）。
+            # λ=0 逐位等于普通 CE；只在训练 loss 生效，validate 仍用纯 CE 保持可比。
+            token_reward_lambda=float(config['training'].get('token_reward_lambda', 0.0)),
+            token_reward_cfg=token_reward_cfg,
             global_step=global_step,
             curriculum_total_steps=total_steps_all,
             # Step 级 checkpoint：在指定进度保存，支持全量训练中断续训

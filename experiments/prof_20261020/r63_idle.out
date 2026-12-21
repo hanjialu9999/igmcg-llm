@@ -1,0 +1,37 @@
+﻿[Device] 已检测到 DirectML 设备（AMD/Intel 核显/独显）
+Using device: privateuseone:0
+Model: vocab=12000 T=256 layers=4 dim=256
+Batch size: 6  Steps: 20 (warmup 5)  params=6,756,367
+Optimizer: adamw  lr=0.003  wd=0.0
+Precision: fp32 (AMP=False)
+
+== 计时 A：整步（forward + backward + clip + step）==
+variant                          median ms    delta ms   delta %      loss
+baseline                            362.42        0.00      0.0%    0.2211
+off:controller                      249.79     -112.63    -31.1%    0.0175
+off:qk_norm                         346.13      -16.30     -4.5%    0.0076
+off:attn_temp                       361.88       -0.54     -0.1%    0.0044
+off:residual_gate                   370.00        7.58      2.1%    0.0032
+off:value_relative_coding           350.77      -11.65     -3.2%    0.0024
+off:char_merge                      385.81       23.39      6.5%    0.0066
+off:controller_film                 362.59        0.17      0.0%    0.0025
+
+== 计时 B：模块前向（mean ms，含前后同步开销）==
+module                                   mean ms    total ms
+controller                                 32.48      649.57
+blocks.0                                   23.62      472.49
+blocks.3                                   23.60      471.95
+blocks.2                                   23.57      471.31
+blocks.1                                   23.21      464.25
+blocks.3.attn                              14.27      285.35
+blocks.0.attn                              14.15      282.98
+blocks.2.attn                              14.01      280.19
+blocks.1.attn                              13.88      277.56
+output_head                                10.94      218.83
+blocks.3.ffn                                2.69       53.88
+blocks.1.ffn                                2.66       53.14
+blocks.2.ffn                                2.65       53.04
+blocks.0.ffn                                2.61       52.22
+char_merge                                  2.36       47.15
+
+结果已写入: F:\Projects\igmcg-llm\experiments\prof_20261020\r63_idle.json

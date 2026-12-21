@@ -303,6 +303,10 @@ class TransformerBlock(nn.Module):
                 h, present = checkpoint(self.attn, xn, attn_past_kv, use_cache, start_pos, mem_kv, use_reentrant=False)
             else:
                 h, present = self.attn(xn, attn_past_kv, use_cache, start_pos, memory_kv=mem_kv)
+        # 2026-11-30 候选 A：块摘要注意力旁路。必须放在这里而不是 mixer.forward：
+        # ckpt 路径拆成 project_and_norm + attend，绕过 forward，放 forward 会在训练时静默失效。
+        if getattr(self.attn, 'block_summary_enabled', False):
+            h = h + self.attn.block_summary(xn, start_pos=start_pos, use_cache=use_cache)
         if self.linear_attn is not None:
             # 阶段7：混合 mixer（attn + 线性注意力并行）
             lh, lpresent = self.linear_attn(xn, attn_past_kv, use_cache, start_pos, memory_kv=mem_kv)
@@ -753,6 +757,11 @@ class TransformerModel(nn.Module):
                    attn_soft_window_tau: float = 4.0,
                    attn_soft_window_jitter: float = 0.0,
                    attn_window_cost: float = 0.1,
+                   block_summary: bool = False,
+                   block_summary_size: int = 8,
+                   block_summary_dim: int = 64,
+                   block_summary_decay: float = 0.5,
+                   block_summary_max_blocks: int = 128,
                    layer_skip_gate: bool = False,
                    layer_skip_cost: float = 0.12,
                    layer_skip_force_open: float = 0.0,
@@ -1179,6 +1188,18 @@ class TransformerModel(nn.Module):
                     self._soft_window_layers.append(m)
             if not self._soft_window_layers:
                 raise ValueError("attn_soft_window 需要 attn_window>0 的滑窗注意力层")
+        # 2026-11-30 候选 A：块摘要注意力旁路（每 B 个 token 一个均值摘要，独立长程通道）
+        self._block_summary_layers: List[SlidingWindowCausalSelfAttention] = []
+        if block_summary:
+            if int(block_summary_size) < 2:
+                raise ValueError("block_summary_size 须 ≥ 2")
+            for m in self.modules():
+                if isinstance(m, SlidingWindowCausalSelfAttention):
+                    m.enable_block_summary(int(block_summary_size), int(block_summary_dim),
+                                           float(block_summary_decay), int(block_summary_max_blocks))
+                    self._block_summary_layers.append(m)
+            if not self._block_summary_layers:
+                raise ValueError("block_summary 需要 SlidingWindowCausalSelfAttention 层")
         # 10-20 R67 逐 token 跳层：第 0 层以外每块一个 router Linear(D,1)（w=0、b=+3 ≈ 全跑），硬开关 g (B,T)，
         # 块输出 x_in + g·(block(x_in) − x_in)。跳过的 token 本层 K/V 照算给别的 token 用（缓存格式不变，
         # 生成时还不省算力）。成本 layer_skip_cost = 每层单价（占整步算力比）。
@@ -1391,6 +1412,11 @@ class TransformerModel(nn.Module):
             attn_soft_window_tau=cfg.attn_soft_window_tau,
             attn_soft_window_jitter=cfg.attn_soft_window_jitter,
             attn_window_cost=cfg.attn_window_cost,
+            block_summary=cfg.block_summary,
+            block_summary_size=cfg.block_summary_size,
+            block_summary_dim=cfg.block_summary_dim,
+            block_summary_decay=cfg.block_summary_decay,
+            block_summary_max_blocks=cfg.block_summary_max_blocks,
             layer_skip_gate=cfg.layer_skip_gate,
             layer_skip_cost=cfg.layer_skip_cost,
             layer_skip_force_open=cfg.layer_skip_force_open,
@@ -1883,41 +1909,13 @@ class TransformerModel(nn.Module):
         prev_outputs: List[torch.Tensor] = []
         # 第十二轮：层间 SSM 状态传递——跟踪前一个 hybrid 块的输出
         prev_hybrid_x: Optional[torch.Tensor] = None
-        # 第十四轮：输入全局高速公路——保存 embedding 输出 x0 供每层门控注入
-        # 增量解码（use_cache=True）时首步缓存 x0（整条 prompt 的 embedding），
-        # 后续步 src 只有 1 个 token，若不缓存会让 input_highway 注入错误内容（单 token embedding）。
-        # 此外，后续步 x shape [B,1,D] 与 x0 shape [B,T_prompt,D] 不匹配，
-        # 直接 broadcast 会让 x 被放大到 [B,T_prompt,D] 破坏后续层——故后续步取 x0 mean-pool 对齐。
-        if self.input_highway_enabled:
-            if use_cache and past_key_values is not None and any(pk is not None for pk in past_key_values):
-                # 增量解码后续步：用首步缓存的 x0，但 mean-pool 到 [B,1,D] 与当前 x [B,1,D] 对齐
-                x0_cached = getattr(self, '_cached_x0', None)
-                if x0_cached is None or x0_cached.shape[0] != x.shape[0]:
-                    x0 = x  # 兜底：缓存丢失，用当前 x
-                else:
-                    # mean-pool prompt 整体信息为单 slot，注入当前 token
-                    x0 = x0_cached.mean(dim=1, keepdim=True)
-            else:
-                # 全量前向或增量解码首步：当前 x 即完整 embedding
-                x0 = x
-                if use_cache:
-                    self._cached_x0 = x.detach()  # 缓存供后续步用（detach 避免长生命周期图）
-        else:
-            x0 = None
-        # 性能优化：input_highway_proj(x0) 预计算一次（x0 在循环中不变），避免每层重复 Linear
-        # 生成期后续步：x0=mean-pool(x0_cached) 不变，x0_proj 也不变，复用缓存避免每步 GEMM（~50-100μs）
-        x0_proj = None
-        if x0 is not None:
-            if (use_cache and past_key_values is not None
-                    and any(pk is not None for pk in past_key_values)):
-                cached_proj = getattr(self, '_cached_x0_proj', None)
-                if cached_proj is not None and cached_proj.shape[0] == x.shape[0]:
-                    x0_proj = cached_proj
-                else:
-                    x0_proj = self.input_highway_proj(x0)
-                    self._cached_x0_proj = x0_proj.detach()
-            else:
-                x0_proj = self.input_highway_proj(x0)
+        # 第十四轮：输入全局高速公路——每层注入当前位置的 embedding 输出 x0。
+        # 【11-29 修正】原实现在增量解码后续步用首步 prompt 的 mean-pool 作为 x0，
+        # 与训练期逐 token x0 注入语义不一致（r83a 生成乱码、loss 反而更低即是该 train/infer mismatch）。
+        # 现在无论全量/增量，x0 恒为当前步 x（形状天然 [B,T,D]，T=1 时无需广播），与训练完全对齐。
+        x0 = x if self.input_highway_enabled else None
+        # input_highway_proj(x0) 在层循环外算一次，避免每层重复 GEMM。
+        x0_proj = self.input_highway_proj(x0) if x0 is not None else None
         # 第十四轮：层间对比绑定——训练期累积相邻层余弦相似度损失
         # 第二十轮：DALA 升级——aligned_training=True 时对齐目标从 x_{i-1} 改为
         # α_i*x_{i-1} + (1-α_i)*x0（浅层对齐 x0 保原始信号，深层对齐前层促平滑演化）
@@ -2217,7 +2215,8 @@ class TransformerModel(nn.Module):
                   device: str = 'cpu', repetition_penalty: float = 2.0,
                   ngram_fn: Optional[Callable[[List[int], str], torch.Tensor]] = None, ngram_weight: float = 0.0,
                   eos_id: int = 3, pad_id: int = 0, sep_id: int = 4,
-                  min_length: int = 3, eos_penalty: float = 0.0, top_p: float = 1.0) -> List[int]:
+                  min_length: int = 3, eos_penalty: float = 0.0, top_p: float = 1.0,
+                  min_p: float = 0.0) -> List[int]:
         """生成文本（自回归解码）。
 
         Args:
@@ -2235,6 +2234,7 @@ class TransformerModel(nn.Module):
             min_length: 最小生成长度（不含 prompt），默认 3（避免过短生成）
             eos_penalty: EOS 惩罚值，默认 0.0（10-19 由 -5.0 改，r47 盲评 -5.0 压住自然结尾；负值抑制 EOS，正值鼓励 EOS）
             top_p: nucleus 截断阈值，默认 1.0 不截断（见 models/sampling.py:sample_next_token）
+            min_p: min-p 截断阈值（2026-11-30 新增），阈值=min_p×最大概率；默认 0.0 不截断
         """
         self.eval()
         # 增量解码 n-gram 滚动缓冲在每次新序列开头清空，避免跨序列串味。
@@ -2267,7 +2267,7 @@ class TransformerModel(nn.Module):
                 eos_penalty=eos_penalty, top_k=top_k, vocab_size=logits_t.shape[0],
                 raw_logits=logits_t,
                 temperature_applied=self.temperature_applied,
-                bos_id=BOS_IDX, top_p=top_p,
+                bos_id=BOS_IDX, top_p=top_p, min_p=min_p,
             )
 
         with torch.no_grad():

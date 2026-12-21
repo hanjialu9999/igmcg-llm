@@ -1,0 +1,37 @@
+{
+  "meta": {
+    "created": "2026-11-29 06:09:12",
+    "config": "configs/config_train_8k_r83a.yaml",
+    "model": "checkpoints_train_8k_r83a/final_model.pt",
+    "model_sha256_16": "a49d269567460abe",
+    "vocab": "checkpoints_train_8k_r83a/vocab.json",
+    "device": "cpu",
+    "torch": "2.4.1+cpu",
+    "seed": 42,
+    "batch_size": 6,
+    "max_seqs": 0,
+    "val_sequences": 600,
+    "modes": [
+      "tf"
+    ],
+    "controller": "off",
+    "controller_direction": true,
+    "char_merge_incremental_buffer": true,
+    "value_relative_safe_pow": true,
+    "value_relative_safe_pow_modules": 4,
+    "n_params": 6697266,
+    "pad_idx": 0,
+    "total_seconds": 86.21
+  },
+  "ppl": {
+    "tf": {
+      "nll_sum": 597192.014648,
+      "tokens": 153600,
+      "loss": 3.887969,
+      "ppl": 48.811642,
+      "elapsed_s": 19.63
+    }
+  },
+  "diff": {},
+  "generation": []
+}

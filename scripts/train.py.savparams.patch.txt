@@ -1,0 +1,38 @@
+2026-11-26 省参数白占修正（train.py）改动记录
+
+文件：F:/Projects/igmcg-llm/scripts/train.py
+位置：main() 中词表一致性防护之后（约 633-651 行）
+
+改前原文：
+    _model_vocab = config['model']['vocab_size']
+    if _model_vocab < len(vocab):
+        raise ValueError(
+            f"model.vocab_size={_model_vocab} 小于分词器词表大小 {len(vocab)}，token id 将越界。"
+            f"请保证 data.vocab_size <= model.vocab_size"
+            f"（当前 data.vocab_size={config['data']['vocab_size']}）。")
+    
+
+改后原文：
+    _model_vocab = config['model']['vocab_size']
+    if _model_vocab < len(vocab):
+        raise ValueError(
+            f"model.vocab_size={_model_vocab} 小于分词器词表大小 {len(vocab)}，token id 将越界。"
+            f"请保证 data.vocab_size <= model.vocab_size"
+            f"（当前 data.vocab_size={config['data']['vocab_size']}）。")
+
+    # 11-26 省参数第一步：白占修正。config 词表大于分词器实际词表时，
+    # embedding 与 tied output_head 会多出无用行（当前 12000 vs 11510，白占 490 行）。
+    # 只在显式开启 model.trim_vocab_to_actual 且非 resume 时生效，避免改变旧 checkpoint 口径。
+    if config['model'].get('trim_vocab_to_actual', False) and not resume:
+        if _model_vocab != len(vocab):
+            print(
+                f"[省参数] model.vocab_size {_model_vocab} -> {len(vocab)}"
+                f"（按实际分词器词表构造 embedding / 输出头，避免白占）"
+            )
+            config['model']['vocab_size'] = len(vocab)
+    elif config['model'].get('trim_vocab_to_actual', False) and resume:
+        print("[省参数] resume=True，跳过词表白占修正以保持旧 checkpoint 兼容")
+    
+
+回滚：把「改后原文」整段替换回「改前原文」即可。
+未做 py_compile / YAML 解析实测（等用户确认执行命令）。

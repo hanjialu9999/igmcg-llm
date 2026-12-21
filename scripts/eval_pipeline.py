@@ -1,6 +1,12 @@
 """一键评测流程：4 个 CPU 评测 -> 生成对比 -> 盲评出题 -> 裁判任务。
 用法: python scripts/eval_pipeline.py r55 [r54s43 ...] --compare r47 [--compare ...] --work-dir D
-      [--tag _r55] [--gen-out PATH] [--gen-max-length N] [--skip-eval] [--force] [--dry-run]"""
+      [--tag _r55] [--gen-out PATH] [--gen-max-length N] [--gen-eos-penalty F] [--gen-top-p F] [--gen-repetition-penalty F]
+      [--gen-top-k N] [--gen-min-p F] [--gen-temperature F] [--gen-legacy]
+      [--blind-off M] [--gate-mark] [--fast-eval] [--ppl-max-seqs N] [--note TEXT] [--skip-eval] [--force] [--dry-run]
+【2026-11-30 13:15 用户拍板】缺省=新口径：256上限 + eos0自然停 + top_p0.95 + 无惩罚rep1.0
+      + 采样档温度1.0(greedy保留) + top_k0 + min_p0.05；盲评缺省不带 r45 基线（旧口径不可比）。
+      --gen-legacy 显式回历史口径(30/eos-5/top_p1/rep1.4/top_k50/min_p0/T0.8+T1.1，带 r45 基线)，供复现；
+      --gen-legacy 下再改任一参数仍按「值≠历史默认」去掉基线。"""
 
 import argparse, os, subprocess, sys, time
 from pathlib import Path
@@ -11,10 +17,38 @@ import blind_eval
 
 PACK = "baselines/pack_20261005"
 BASE = "r45"
+# 生成口径默认值：缺省从 baseline_eval.NEW_GEN_PARAMS 动态读取（2026-11-30 13:15 用户拍板）；
+# --gen-legacy 走 GEN_PARAMS（历史口径，r45 复现用）。gen_cmp 也按同一口径取默认值。
+_GEN_DEFAULT_FALLBACK = {"max_length": 256, "eos_penalty": 0.0, "top_p": 0.95,
+                         "repetition_penalty": 1.0, "top_k": 0, "min_p": 0.05, "temperature": 1.0}
+_GEN_LEGACY_FALLBACK = {"max_length": 30, "eos_penalty": -5.0, "top_p": 1.0,
+                        "repetition_penalty": 1.4, "top_k": 50, "min_p": 0.0, "temperature": None}
 
 
-def eval_jobs(name):
-    """返回 [(输出文件名, 子进程 argv)]，共 4 个。"""
+def gen_defaults(legacy=False):
+    try:
+        from baseline_eval import GEN_PARAMS, NEW_GEN_PARAMS
+        p = GEN_PARAMS if legacy else NEW_GEN_PARAMS
+        return {
+            "max_length": p["max_length"],
+            "eos_penalty": p["eos_penalty"],
+            "top_p": p.get("top_p", 1.0),
+            "repetition_penalty": p["repetition_penalty"],
+            "top_k": p.get("top_k", 50),
+            "min_p": p.get("min_p", 0.0),
+            "temperature": p.get("temperature") if not legacy else None,
+        }
+    except Exception:  # 无 torch 的极简环境（如 dry-run）回退到常量
+        return dict(_GEN_LEGACY_FALLBACK if legacy else _GEN_DEFAULT_FALLBACK)
+
+
+def eval_jobs(name, max_seqs=240, fast=False):
+    """返回 [(输出文件名, 子进程 argv)]。
+
+    【11-29 加速】fast=True 只跑 tf on/off 两项（约 4min，跳过 O(T^2) 的 prefix 诊断）；
+    默认 False 仍是原 4 项，历史复现与在跑版本不受影响。
+    max_seqs 控制两份 3mode 的序列数（默认 240；设 60 可省约 30min，ppl 仅作诊断、不用于定论）。
+    """
     ck = f"checkpoints_train_8k_{name}"
     common = [
         "--config",
@@ -36,19 +70,26 @@ def eval_jobs(name):
     specs = [
         (f"{name}_on_packval.json", "tf", "on", []),
         (f"{name}_off_packval.json", "tf", "off", []),
-        (
-            f"{name}_3mode_240.json",
-            "tf,prefix,incremental",
-            "on",
-            ["--max-seqs", "240"],
-        ),
-        (
-            f"{name}off_3mode_240.json",
-            "tf,prefix,incremental",
-            "off",
-            ["--max-seqs", "240"],
-        ),
     ]
+    # 【11-29 加速】fast 模式跳过两份 3mode（prefix 逐 token O(T^2)，各约 20min）。
+    # 3mode 仅用于诊断 TF 泄漏 / train-infer 差异，结构改动版才需要；常规版 ppl 两项足够。
+    # max_seqs 默认 240 保持原文件名 r<v>_3mode_240.json；给其他值（如 60）时改后缀避免覆盖历史基准。
+    if not fast:
+        tag3 = f"_{max_seqs}"
+        specs += [
+            (
+                f"{name}_3mode{tag3}.json",
+                "tf,prefix,incremental",
+                "on",
+                ["--max-seqs", str(max_seqs)],
+            ),
+            (
+                f"{name}off_3mode{tag3}.json",
+                "tf,prefix,incremental",
+                "off",
+                ["--max-seqs", str(max_seqs)],
+            ),
+        ]
     jobs = []
     for fn, modes, ctrl, extra in specs:
         argv = (
@@ -71,20 +112,60 @@ def plan(a):
     tag = a.tag if a.tag is not None else "_" + "_".join(new)
     gen_out = a.gen_out or f"{PACK}/" + "_".join(cmp_ + new) + "_gen.json"
     gen_cmd = [sys.executable, "scripts/gen_cmp.py", gen_out] + cmp_ + new
+    legacy = getattr(a, "gen_legacy", False)
+    if legacy:
+        gen_cmd += ["--legacy"]
     gen_len = getattr(a, "gen_max_length", None)
     if gen_len is not None:
         gen_cmd += ["--max-length", str(gen_len)]
+    gen_eos = getattr(a, "gen_eos_penalty", None)
+    if gen_eos is not None:
+        gen_cmd += ["--eos-penalty", str(gen_eos)]
+    gen_top_p = getattr(a, "gen_top_p", None)
+    if gen_top_p is not None:
+        gen_cmd += ["--top-p", str(gen_top_p)]
+    gen_rep = getattr(a, "gen_repetition_penalty", None)
+    if gen_rep is not None:
+        gen_cmd += ["--repetition-penalty", str(gen_rep)]
+    gen_top_k = getattr(a, "gen_top_k", None)
+    if gen_top_k is not None:
+        gen_cmd += ["--top-k", str(gen_top_k)]
+    gen_min_p = getattr(a, "gen_min_p", None)
+    if gen_min_p is not None:
+        gen_cmd += ["--min-p", str(gen_min_p)]
+    gen_temp = getattr(a, "gen_temperature", None)
+    if gen_temp is not None:
+        gen_cmd += ["--temperature", str(gen_temp)]
     if getattr(a, "gate_mark", False):
         gen_cmd += ["--gate-mark"]
-    # 改了续写长度时 gen_cmp 不带入基线样本，盲评也不放基线
-    models = ([] if gen_len is not None else [BASE]) + cmp_ + new
+    # 缺省=新口径 → 与历史 ref 不可比 → 盲评不带 r45 基线；--gen-legacy 才恢复历史口径
+    defaults = gen_defaults(legacy=legacy)
+    gen_changed = (
+        (not legacy)  # 新口径默认就改动，去掉基线
+        or (gen_len is not None and gen_len != defaults["max_length"])
+        or (gen_eos is not None and gen_eos != defaults["eos_penalty"])
+        or (gen_top_p is not None and gen_top_p != defaults["top_p"])
+        or (gen_rep is not None and gen_rep != defaults["repetition_penalty"])
+        or (gen_top_k is not None and gen_top_k != defaults["top_k"])
+        or (gen_min_p is not None and gen_min_p != defaults["min_p"])
+        or (gen_temp is not None)  # 改温度合并采样档、题集结构变
+    )
+    models = ([] if gen_changed else [BASE]) + cmp_ + new
     # --blind-off r58：把 r58 的 controller=off 样本当作模型 r58off 一起盲评（超 4 个先去基线）
     models += [m + "off" for m in getattr(a, "blind_off", None) or []]
     if len(models) > 4:
         models = [m for m in models if m != BASE]
     if len(models) > 4:
         raise SystemExit(f"盲评模型超过 4 个（去掉 {BASE} 后仍超）：{models}")
-    evals = [(n, fn, argv) for n in new for fn, argv in eval_jobs(n)]
+    evals = [
+        (n, fn, argv)
+        for n in new
+        for fn, argv in eval_jobs(
+            n,
+            max_seqs=getattr(a, "ppl_max_seqs", 240),
+            fast=getattr(a, "fast_eval", False),
+        )
+    ]
     return {
         "new": new,
         "compare": cmp_,
@@ -105,7 +186,36 @@ def main(argv=None):
     ap.add_argument("--tag", help="盲评文件后缀，缺省 _<新模型>")
     ap.add_argument("--gen-out", help="gen.json 输出路径")
     ap.add_argument(
-        "--gen-max-length", type=int, help="传给 gen_cmp 的 --max-length；给了就不放基线"
+        "--gen-legacy", action="store_true",
+        help="显式回历史生成口径(30/eos-5/top_p1/rep1.4/top_k50/min_p0/T0.8+T1.1，带 r45 基线)；缺省=新口径",
+    )
+    ap.add_argument(
+        "--gen-max-length", type=int,
+        help="传给 gen_cmp 的 --max-length；缺省用当前口径默认（新256/历史30）",
+    )
+    ap.add_argument(
+        "--gen-eos-penalty", type=float,
+        help="传给 gen_cmp 的 --eos-penalty；缺省用当前口径默认（新0.0自然停/历史-5.0）",
+    )
+    ap.add_argument(
+        "--gen-top-p", type=float,
+        help="传给 gen_cmp 的 --top-p；缺省用当前口径默认（新0.95/历史1.0）",
+    )
+    ap.add_argument(
+        "--gen-repetition-penalty", type=float,
+        help="传给 gen_cmp 的 --repetition-penalty；缺省用当前口径默认（新1.0无惩罚/历史1.4）",
+    )
+    ap.add_argument(
+        "--gen-top-k", type=int,
+        help="传给 gen_cmp 的 --top-k；缺省用当前口径默认（新0关闭/历史50）",
+    )
+    ap.add_argument(
+        "--gen-min-p", type=float,
+        help="传给 gen_cmp 的 --min-p；缺省用当前口径默认（新0.05/历史0.0）",
+    )
+    ap.add_argument(
+        "--gen-temperature", type=float,
+        help="传给 gen_cmp 的 --temperature；缺省用当前口径默认（新1.0单一采样档/历史T0.8+T1.1两档）",
     )
     ap.add_argument(
         "--blind-off", action="append", default=[],
@@ -113,6 +223,14 @@ def main(argv=None):
     )
     ap.add_argument("--gate-mark", action="store_true", help="传给 gen_cmp：记逐 token 门值并标注")
     ap.add_argument("--skip-eval", action="store_true")
+    ap.add_argument(
+        "--fast-eval", action="store_true",
+        help="【11-29 加速】只跑 tf on/off 两项 ppl，跳过两份 O(T^2) 的 3mode 诊断（省约 35min）",
+    )
+    ap.add_argument(
+        "--ppl-max-seqs", type=int, default=240,
+        help="【11-29 加速】3mode 诊断的序列数，默认 240；给 60 省约 30min（ppl 仅诊断、不用于定论）",
+    )
     ap.add_argument("--force", action="store_true", help="已有输出也重跑")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--note", help="写进裁判任务的补充说明（如分词不同导致的空格 / 大小写差异）")

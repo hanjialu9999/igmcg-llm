@@ -280,6 +280,11 @@ class ModelConfig:
     attn_soft_window_tau: float = 4.0  # R65：软边宽 τ（token）
     attn_soft_window_jitter: float = 0.0  # R65：训练时每层每次前向 w 乘 U(1−j, 1+j)，评测不抖
     attn_window_cost: float = 0.1  # R65：软窗口成本单价（全部滑窗层开满 max_seq_length 时占整步算力比），进 gate_cost_loss、乘 gate_cost_lambda
+    block_summary: bool = False  # 11-30 候选 A：块摘要注意力旁路（models/block_summary.py），每 B 个 token 一个均值摘要，当前 token 只对已结束块做单头注意力
+    block_summary_size: int = 8  # 每块 token 数
+    block_summary_dim: int = 64  # 摘要 K/V 维度（4×dim×该值 参数）
+    block_summary_decay: float = 0.5  # 块距离线性衰减系数（每远一块，logits 减该值）
+    block_summary_max_blocks: int = 128  # 允许的最大块数（仅校验用）
     layer_skip_gate: bool = False  # 10-20 R67：逐 token 跳层——第 0 层以外每块一个 router（init 偏置 +3≈全跑），硬开关 g，块输出 x+g·(block(x)−x)
     layer_skip_cost: float = 0.12  # R67：每层跳层门的成本单价（占整步算力比）
     layer_skip_force_open: float = 0.0  # R67：训练时每位置每层以此概率强制跑
@@ -500,6 +505,11 @@ class ModelConfig:
             attn_soft_window_tau=float(mc.get('attn_soft_window_tau', 4.0)),
             attn_soft_window_jitter=float(mc.get('attn_soft_window_jitter', 0.0)),
             attn_window_cost=float(mc.get('attn_window_cost', 0.1)),
+            block_summary=bool(mc.get('block_summary', False)),
+            block_summary_size=int(mc.get('block_summary_size', 8)),
+            block_summary_dim=int(mc.get('block_summary_dim', 64)),
+            block_summary_decay=float(mc.get('block_summary_decay', 0.5)),
+            block_summary_max_blocks=int(mc.get('block_summary_max_blocks', 128)),
             layer_skip_gate=bool(mc.get('layer_skip_gate', False)),
             layer_skip_cost=float(mc.get('layer_skip_cost', 0.12)),
             layer_skip_force_open=float(mc.get('layer_skip_force_open', 0.0)),
