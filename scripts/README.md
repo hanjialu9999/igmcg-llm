@@ -15,7 +15,7 @@
 | `build_bpe_vocab.py` · `build_char_vocab.py` | 单独构建 BPE / 字符级词表（训练时也会自动构建）。 |
 | `bench_linear2d.py` | 2D 轴向线性注意力基准。 |
 | `baseline_eval.py` · `blind_eval.py` · `eval_pipeline.py` · `longrange_eval.py` · `mc_bench.py` | 评测与免费双盲评脚本。 |
-| `push_github.py` | 推送到 GitHub：代理未连接或代理返回 502 时自动清除代理环境变量直连推送（不改 git config / 系统代理），支持 `--dry-run` / `--timeout`。 |
+| `push_github.py` | 推送到 GitHub：代理未连接或代理返回 502 时自动清除代理环境变量直连推送（不改 git config / 系统代理）；直连按 `--retries`（默认 3）/ `--retry-delay`（默认 2s）限次重试以应对不稳定网络，支持 `--dry-run` / `--timeout`（默认 25s）。 |
 
 ## 数据处理
 

@@ -2,13 +2,15 @@
 """推送到 GitHub：代理不可用时自动切换直连（不修改 git config / 系统代理）。
 
 用法：
-    python scripts/push_github.py [--repo PATH] [--branch main] [--timeout 45] [--dry-run]
+    python scripts/push_github.py [--repo PATH] [--branch main] [--timeout 45]
+                                  [--retries 3] [--retry-delay 2] [--dry-run]
 
 策略：
     1. 从 HTTPS_PROXY / HTTP_PROXY 读取代理地址，先做 1.5s TCP 探测；
     2. 代理端口不通 → 直接走直连；
     3. 代理端口通 → 先走代理；若代理返回 502 / 推送失败 → 自动清代理环境变量直连兜底；
-    4. 两条路径都失败 → 打印诊断并以非 0 退出码结束。
+    4. 直连偶尔能通，因此按 --retries 限次重试（每次间隔 --retry-delay 秒）；
+    5. 两条路径都失败 → 打印诊断并以非 0 退出码结束。
 """
 from __future__ import annotations
 
@@ -80,11 +82,30 @@ def run_push(repo: str, branch: str, env: dict[str, str], timeout: int,
     return p.returncode == 0
 
 
+def run_push_retries(repo: str, branch: str, env: dict[str, str], timeout: int,
+                     label: str, direct: bool, dry_run: bool,
+                     retries: int, delay: float) -> bool:
+    attempts = max(1, retries)
+    for i in range(1, attempts + 1):
+        tag = label if attempts == 1 else f"{label}#{i}/{attempts}"
+        if run_push(repo, branch, env, timeout, tag, direct, dry_run):
+            return True
+        if dry_run or i == attempts:
+            break
+        print(f"[{label}] 第 {i}/{attempts} 次失败，{delay:.1f}s 后重试", flush=True)
+        time.sleep(delay)
+    return False
+
+
 def main() -> int:
-    ap = argparse.ArgumentParser(description="代理不可用时自动直连推送 GitHub")
+    ap = argparse.ArgumentParser(description="代理不可用时自动直连推送 GitHub（直连限次重试）")
     ap.add_argument("--repo", default=".", help="仓库路径（默认当前目录）")
     ap.add_argument("--branch", default="main", help="分支名（默认 main）")
-    ap.add_argument("--timeout", type=int, default=45, help="每次推送超时秒数（默认 45）")
+    ap.add_argument("--timeout", type=int, default=25, help="每次推送超时秒数（默认 25）")
+    ap.add_argument("--retries", type=int, default=3,
+                    help="直连失败后的最大尝试次数（默认 3，应对不稳定网络）")
+    ap.add_argument("--retry-delay", type=float, default=2.0,
+                    help="直连两次尝试之间的等待秒数（默认 2.0）")
     ap.add_argument("--dry-run", action="store_true", help="只打印将要执行的命令，不实际推送")
     args = ap.parse_args()
 
@@ -106,7 +127,8 @@ def main() -> int:
     else:
         print("未配置代理，直接走直连推送", flush=True)
 
-    if run_push(repo, args.branch, direct_env(env), args.timeout, "direct", True, args.dry_run):
+    if run_push_retries(repo, args.branch, direct_env(env), args.timeout, "direct",
+                        True, args.dry_run, args.retries, args.retry_delay):
         return 0
 
     print("代理与直连均失败：请检查网络或代理状态后重试。", file=sys.stderr, flush=True)

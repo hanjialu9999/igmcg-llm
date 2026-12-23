@@ -151,8 +151,8 @@ data:
   tokenizer_pretok: 3           # R88A：分词修复第3版（保留大小写/ASCII词间空格），历史 r54 用法；恢复英文大小写与空格
 
 paths:
-  checkpoint_dir: "checkpoints_train_8k_r100a"
-  log_dir: "logs_train_8k_r100a"
+  checkpoint_dir: "checkpoints_train_8k_r101a_c32"
+  log_dir: "logs_train_8k_r101a_c32"
 
 device: "auto"
 seed: 42
