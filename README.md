@@ -56,7 +56,7 @@ scripts/         入口与数据处理
                    data/download_pretrain_data.py, tuning/  (参数扫描)
 configs/         所有 YAML 配置 (pretrain.yaml 为规范默认；config_full_dml.yaml 为 DML 生产配置)
 experiments/     实验 / 诊断 / 一次性脚本（可独立运行，自带路径修正）
-tools/           检查与监控工具 (view_model / compare_epochs / dialogue / dialogue_interactive / monitor/ ...)
+tools/           检查与监控工具 (view_model / compare_epochs / diagnose_vocab / dialogue / dialogue_interactive / monitor/ ...)
 tests/           正式 pytest 单元测试（已纳入 git 跟踪，当前 1403 passed / 2 skipped / 2 xfailed）
 test/            本地自测沙箱（gitignore，仅本机运行，不入库）
 data/            语料 (pretrain_corpus/) 与数据集 (datasets/)

@@ -67,6 +67,6 @@ python tools/compare_epochs.py     # 对比不同 epoch 输出
 ## 注意
 
 - 修改模型结构（层数 / 维度 / 词表大小 / 混合架构）**只改 `configs/pretrain.yaml`**（或 `config_hybrid.yaml` 等），所有训练 / 推理脚本会自动同步，无需改动代码。
-- 推理前必须存在与模型词表大小一致的 `checkpoints/vocab.json`。
+- 推理前必须存在与模型词表一致的 `<checkpoint_dir>/vocab.json`（`load_vocab` 自动识别字符级 / BPE 格式）；主线产出在 `checkpoints_train_8k_r100a/vocab.json`。
 - 混合架构（含 SSM）的增量推理在 `max_seq_length` 内为 O(L)；纯注意力模型同样用 KV-cache。
 - 当前主线权重与配置为 `checkpoints_train_8k_r100a/final_model.pt` + `configs/config_train_8k_r101a.yaml`（词表 12000、上下文 256、软窗口 32、Controller + 睡眠自训练）；许可见根目录 `LICENSE`（PNCNA-1.0，非 OSI 开源）。

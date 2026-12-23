@@ -4,7 +4,7 @@
 
 1. 准备语料 → `data/pretrain_corpus/merged.txt`（规范默认）或主线 `merged_288k_enprose.txt`（本地语料，**不纳入仓库**）
 2. 运行训练 → `python scripts/train.py --config configs/pretrain.yaml`（规范默认）；或主线 `python scripts/train_stages.py --config configs/config_train_8k_r101a.yaml --checkpoint checkpoints_train_8k_r100a/final_model.pt --out-dir <输出目录>`（Wake/Sleep/Consolidation 分阶段）
-3. 产物 → `checkpoints/final_model.pt` + `checkpoints/vocab.json`
+3. 产物 → `checkpoints/final_model.pt` + `checkpoints/vocab.json` + `checkpoints/final_model_config.yaml`
 
 > **2026-12-23 当前主线**：新实验从 `configs/config_train_8k_r101a.yaml` 抄起（Controller + 可学软窗口 + `inner_penalty` 睡眠自训练），详见 `configs/README.md`。下文 `pretrain.yaml` 片段仍是规范默认配置的教学示例。
 
