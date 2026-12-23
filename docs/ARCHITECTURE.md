@@ -1,5 +1,7 @@
 # ARCHITECTURE — igmcg-llm 架构说明书（准版本）
 
+> ⚠️ **时效标注（2026-12-23）：本文件为 2026-10-19 的 R42 历史快照，正文参数、行号、基线数字已过时，仅作历史审查记录保留。** 当前架构以根目录 `README.md`、`configs/config_train_8k_r101a.yaml`、`configs/README.md` 与 `AGENT_MEMORY.md` 为准。2026-12 主要增量：`models/inner_penalty.py` + `scripts/train_stages.py`（内/外惩罚与睡眠自训练）、`models/mixers.py:_soft_window_bias` 软窗口 1D 距离查表（T1024 −27%）、`TransformerModel.generate` 默认 KV 裁剪与默认设备跟随、`models/sampling.py` 增量 `freq` 与同步合并、`controller_input_source` / `controller_chunk_size`；许可改为 PNCNA-1.0（`LICENSE`）。
+>
 > **本文件是架构的准版本，进 git。以后任何架构改动必须在同一个 commit 里更新本文件，并把改动贴进汇报。**
 > 生成于 2026-09-29（R42 + 第三批审查后）。标注：**确定** = 有 `文件:行` 或脚本输出；**推测** = 由多条证据推出、未直接验证；**查不到** = 仓库内不存在。
 > 参数量由 `Temp\opencode\e2_params.py` 在 CPU 实际构建模型数得（未加载 checkpoint、未碰显卡），总数 **6,756,101** 与 `baselines/r42_baseline.json:19` 一致。

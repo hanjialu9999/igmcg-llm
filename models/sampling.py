@@ -5,16 +5,21 @@ import torch
 
 
 def apply_repetition_penalty(logits: torch.Tensor, generated_ids: List[int],
-                             penalty: float, device: torch.device) -> torch.Tensor:
+                             penalty: float, device: torch.device,
+                             freq: Optional[Counter] = None) -> torch.Tensor:
     """加性频率重复惩罚（INT-1 去重点：sample_step 与 _generate_candidates_batch 共用）。
 
     对已出现 token 按出现次数减去 penalty*count（对称稳定、无乘性正负不对称问题），
     返回修正后的 logits（原地修改传入张量）。生成路径（model.generate）与 IGMCG 批量
     解码路径（_generate_candidates_batch）统一调用，避免两处惩罚公式漂移。
+
+    `freq`：12-23 可选增量词频计数器。生成循环每次 append token 时同步 +1 并透传，
+    避免每步 O(T) 重建 Counter（长生成累计 O(T²) Python 开销）；不传时仍按
+    generated_ids 现算，与旧调用方逐位等价。
     """
     if penalty <= 0 or not generated_ids:
         return logits
-    freq = Counter(generated_ids)
+    freq = Counter(generated_ids) if freq is None else freq
     vocab_size = logits.shape[-1]
     prev_toks = torch.tensor(list(freq.keys()), dtype=torch.long, device=device)
     prev_counts = torch.tensor(list(freq.values()), dtype=torch.float, device=device)
@@ -34,7 +39,8 @@ def sample_next_token(logits_t: torch.Tensor, *, temperature: float,
                       temperature_applied: bool = False,
                       bos_id: Optional[int] = None,
                       top_p: float = 1.0,
-                      min_p: float = 0.0) -> Optional[int]:
+                      min_p: float = 0.0,
+                      freq: Optional[Counter] = None) -> Optional[int]:
     """INT-2：单步采样单一事实来源——model.generate（单序列）与 generate.py 批量候选
     解码（_generate_candidates_batch）共用，消除两套采样循环公式漂移。
 
@@ -62,7 +68,7 @@ def sample_next_token(logits_t: torch.Tensor, *, temperature: float,
     本函数是采样端的对应守卫，两条路径行为才一致。"""
     greedy = temperature <= 0
     lt = logits_t.clone() if (temperature_applied or greedy) else logits_t / temperature
-    apply_repetition_penalty(lt, generated_ids, repetition_penalty, device)
+    apply_repetition_penalty(lt, generated_ids, repetition_penalty, device, freq=freq)
     if ngram_fn is not None and ngram_weight != 0.0:
         lt = lt + ngram_weight * ngram_fn(generated_ids, device)
     lt[pad_id] = float('-inf')
@@ -77,19 +83,23 @@ def sample_next_token(logits_t: torch.Tensor, *, temperature: float,
         top_k_vals = torch.topk(lt, top_k)[0]
         threshold = top_k_vals[..., -1]
         lt[lt < threshold] = float('-inf')
-    if 0.0 < min_p < 1.0 and not torch.isinf(lt).all():
+    # 12-23：一次 .all() 同步替代原先 min_p/top_p/回退处最多 3 次 DML→CPU 同步。
+    # 非全 -inf 时，top_k/min_p/top_p 各自至少保留 1 个元素（min_p 的 cutoff =
+    # min_p×max_prob < max_prob），不会由有限分布变成全 -inf，故一次判定足以覆盖全程。
+    all_inf = bool(torch.isinf(lt).all())
+    if not all_inf and 0.0 < min_p < 1.0:
         # min-p：相对最高概率的动态阈值，低概率长尾全部屏蔽，至少保留 argmax 一个。
         mp_probs = torch.softmax(lt, dim=-1)
         cutoff = min_p * mp_probs.max()
         keep = mp_probs >= cutoff
-        if not bool(keep.any()):
-            keep[torch.argmax(mp_probs)] = True
+        # 零同步兜底：有限分布下 argmax 必满足 keep（min_p<1），NaN 边界则复现旧行为
+        keep[torch.argmax(mp_probs)] = True
         lt[~keep] = float('-inf')
-    if 0.0 < top_p < 1.0 and not torch.isinf(lt).all():
+    if not all_inf and 0.0 < top_p < 1.0:
         sv, si = torch.sort(lt, descending=True)
         sp = torch.softmax(sv, dim=-1)
         lt[si[(sp.cumsum(-1) - sp) >= top_p]] = float('-inf')
-    if torch.isinf(lt).all():
+    if all_inf:
         # 全 -inf 回退（设计行为，非 bug）：所有合法 token 都被屏蔽（pad/sep/eos/
         # top_k/惩罚后无候选）的极端边界，放弃已处理分布、用原始温度分布仅屏蔽 pad
         # 以产出合法 token 避免崩溃。raw_logits 为未被惩罚污染的前向原始 logits。

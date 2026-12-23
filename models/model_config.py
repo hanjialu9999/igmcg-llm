@@ -263,6 +263,8 @@ class ModelConfig:
     controller_pos_period: int = 0  # 10-20 TBPTT：推理时控制器 RoPE 位置取 %period（=训练段长）；0=不取模
     controller_causal_memory: bool = False  # H2 修复（10-05）：Controller mem_kv 逐位置读 S_t (B,T,M,·)；False=旧整段末态
     controller_chunk_scan: bool = False  # ④（10-05）：Controller GDN 改教科书 delta rule + C=16 分块（GatedDeltaNet chunk_wy）；False=旧 for-loop
+    controller_chunk_size: int = 16      # 12-22 提速：Controller chunk_wy 块长（默认 16=旧行为；32 在 DML 实测数值等价且更快）
+    controller_input_source: str = 'embedding'  # 12-23 能力候选：'embedding'=旧行为；'block0'=读主干第 0 层上下文输出
     controller_gate: bool = False  # 10-20 R59：每位置一个总门 g=sigmoid(w·第0层输出+b)，乘到三路信号；direction 改加在第 1 层输入
     controller_gate_cost: float = 0.37  # 10-20 R60：门成本罚里 Controller 的单价（占整步算力比，实测 r58 交替 265ms/步 vs 无控制器 205ms → 0.37）；λ 在 training.gate_cost_lambda
     controller_gate_hard: bool = False  # 10-20 R61：门改硬开关（前向 0/1；训练 Gumbel-sigmoid 采样 + 直通梯度，评测 z>0 定开关；关时记忆列 logits −30）；须 controller_gate
@@ -331,6 +333,11 @@ class ModelConfig:
         if self.controller:
             assert self.controller_layers >= 1, f"controller_layers must be >= 1, got {self.controller_layers}"
             assert self.controller_mem_slots >= 1, f"controller_mem_slots must be >= 1, got {self.controller_mem_slots}"
+            assert self.controller_chunk_size >= 1, f"controller_chunk_size must be >= 1, got {self.controller_chunk_size}"
+            assert self.controller_input_source in ('embedding', 'block0'), (
+                f"controller_input_source must be 'embedding' or 'block0', got {self.controller_input_source}")
+            if self.controller_input_source == 'block0':
+                assert self.num_layers >= 2, "controller_input_source='block0' 需要 num_layers >= 2"
             _cdim = self.controller_dim if self.controller_dim > 0 else self.embedding_dim
             _cheads = self.controller_heads if self.controller_heads > 0 else self.num_heads
             assert _cdim % _cheads == 0, (
@@ -486,6 +493,8 @@ class ModelConfig:
             controller_memory_compress=bool(mc.get('controller_memory_compress', True)),
             controller_direction_causal=bool(mc.get('controller_direction_causal', False)),
             controller_chunk_scan=bool(mc.get('controller_chunk_scan', False)),
+            controller_chunk_size=int(mc.get('controller_chunk_size', 16)),
+            controller_input_source=str(mc.get('controller_input_source', 'embedding')),
             controller_pos_period=int(mc.get('controller_pos_period', 0)),
             controller_causal_memory=bool(mc.get('controller_causal_memory', False)),
             controller_gate=bool(mc.get('controller_gate', False)),

@@ -33,7 +33,7 @@ from models.config_loader import build_model, load_config
 from models.device import get_device, apply_cpu_threads
 from models.utils import (save_checkpoint, cleanup_old_checkpoints,
                               backup_existing_checkpoints, save_final_model, cli_guard,
-                              _cpu_offload, optimizer_param_groups, load_optimizer_state)
+                              _cpu_offload, state_dict_cpu, optimizer_param_groups, load_optimizer_state)
 
 def find_latest_checkpoint(checkpoint_dir: str):
     """在 checkpoint_dir 中找最新的 model_epoch_*.pt，返回 (epoch, path) 或 (0, None)。"""
@@ -307,7 +307,7 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
                f"坏梯度 {len(bad)} 个：{bad[:6]}")
         (progress.write if progress is not None else print)(msg)
         if nan_skipped == 1 and checkpoint_dir:
-            torch.save({'model': {k: v.detach().cpu() for k, v in model.state_dict().items()},
+            torch.save({'model': state_dict_cpu(model),
                         'input_ids': input_ids.cpu(), 'target_ids': target_ids.cpu(),
                         'igmcg_off': _igmcg_off, 'eff_step': eff_step, 'bad_grads': bad,
                         'loss': float(loss.detach())},
@@ -501,14 +501,19 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
             diag.update(gn=None, loss_sum=0.0, loss_count=0)
 
         if (actual_idx + 1) % 10 == 0 or actual_idx + 1 == total_steps:
-            avg = (loss_sum / loss_count).item()  # 仅此处同步 DML→CPU
+            # 免费提速：avg 与各门均值合并为单次 .tolist() 同步（原每门 1 次 .item()）
+            _gate_keys = list(gate_sum)
+            _log_vals = torch.stack(
+                [loss_sum / loss_count] + [gate_sum[k] / gate_count[k] for k in _gate_keys]
+            ).tolist()
+            avg = _log_vals[0]
             elapsed = time.time() - t_start
             tps = tokens_total / elapsed if elapsed > 0 else 0.0
             if progress is not None:
                 _pf = dict(loss=f"{avg:.4f}", lr=f"{optimizer.param_groups[0]['lr']:.6f}",
                            tok_s=f"{tps:.0f}")
-                for _gk in gate_sum:  # 门控轮次：各门累计平均门值（控制器总门 g、R66 降频 u）
-                    _pf[_GATE_ABBR.get(_gk, _gk)] = f"{(gate_sum[_gk] / gate_count[_gk]).item():.3f}"
+                for _gk, _gv in zip(_gate_keys, _log_vals[1:]):  # 门控轮次：各门累计平均门值
+                    _pf[_GATE_ABBR.get(_gk, _gk)] = f"{_gv:.3f}"
                 _sw = model.soft_window_mean() if hasattr(model, 'soft_window_mean') else None
                 if _sw is not None:
                     _pf['w'] = f"{_sw:.1f}"  # R65：软窗口平均宽
@@ -532,7 +537,7 @@ def train_epoch(model, dataloader, optimizer, criterion, device, epoch,
                         'epoch': epoch,
                         'batch_idx': actual_idx + 1,
                         'global_step': global_step + actual_idx + 1,
-                        'model_state_dict': _cpu_offload(model.state_dict()),
+                        'model_state_dict': state_dict_cpu(model),
                         'optimizer_state_dict': _cpu_offload(optimizer.state_dict()),
                         'progress_frac': _progress_frac,
                         # R38: 记录 best_loss，resume 时恢复（此前 resume 后 best_loss
@@ -1158,7 +1163,7 @@ def main(config_path='configs/pretrain.yaml', resume=False):
             if config['training']['epochs'] > 1:
                 save_checkpoint(model, optimizer, epoch, best_loss, checkpoint_dir, len(vocab), config['model'], scaler=scaler, global_step=global_step)
                 # 10-20：留一份 best 权重的 CPU 副本，结束时 final_model 存 best 而不是最后一轮
-                best_state = {k: v.detach().to('cpu', copy=True) for k, v in model.state_dict().items()}
+                best_state = state_dict_cpu(model, copy=True)
         else:
             no_improve_epochs += 1
             print(f"No improvement for {no_improve_epochs} epoch(s).")

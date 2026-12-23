@@ -148,3 +148,37 @@ def test_no_future_leak():
     x2[:, 9:] = (x2[:, 9:] + 7) % 50
     with torch.no_grad():
         assert (m(X)[:, :9] - m(x2)[:, :9]).abs().max().item() < 1e-5
+
+
+def test_soft_window_bias_lookup_matches_reference():
+    """12-23 长序列提速：1D 距离表 softplus + 查表展开与原 (d−w)/τ 全矩阵逐位等价（含梯度与多缓存键）。"""
+    from models.hard_gate import softplus_safe
+
+    def _ref(layer, Tq, Tkv, start_pos, mem_cols):
+        dev = layer.log_soft_w.device
+        qpos = torch.arange(start_pos, start_pos + Tq, device=dev, dtype=torch.float32).unsqueeze(1)
+        kpos = torch.arange(-mem_cols, Tkv - mem_cols, device=dev, dtype=torch.float32).unsqueeze(0)
+        d = (qpos - kpos).clamp_min(0.0)
+        w = layer.soft_window_widths()
+        bias = -softplus_safe((d - w.view(1, -1, 1, 1)) / layer.soft_window_tau)
+        if mem_cols > 0:
+            bias = bias * (torch.arange(Tkv, device=dev) >= mem_cols).to(bias.dtype)
+        return bias
+
+    a = _build(tau=0.5, jitter=0.0)._soft_window_layers[0]
+    b = _build(tau=0.5, jitter=0.0)._soft_window_layers[0]
+    with torch.no_grad():
+        b.load_state_dict(a.state_dict())
+    cases = [(24, 24, 0, 0), (24, 28, 0, 4), (7, 28, 17, 4), (32, 36, 0, 4)]
+    for Tq, Tkv, start_pos, mem_cols in cases:
+        got = a._soft_window_bias(Tq, Tkv, a.log_soft_w.device, start_pos, mem_cols)
+        ref = _ref(b, Tq, Tkv, start_pos, mem_cols)
+        assert got.shape == ref.shape == (1, 4, Tq, Tkv)
+        assert (got - ref).abs().max().item() < 1e-6
+    # 反向梯度亦等价（查表 scatter-add 回到 log_soft_w）
+    Tq, Tkv, start_pos, mem_cols = cases[-1]
+    a.log_soft_w.grad = None
+    b.log_soft_w.grad = None
+    a._soft_window_bias(Tq, Tkv, a.log_soft_w.device, start_pos, mem_cols).sum().backward()
+    _ref(b, Tq, Tkv, start_pos, mem_cols).sum().backward()
+    assert (a.log_soft_w.grad - b.log_soft_w.grad).abs().max().item() < 1e-6

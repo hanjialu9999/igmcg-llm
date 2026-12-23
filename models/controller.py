@@ -92,7 +92,7 @@ class ControllerModel(nn.Module):
                  use_memory_compress: bool = True, direction_causal: bool = False,
                  chunk_scan: bool = False, causal_memory: bool = False,
                  update_gate: bool = False, update_force_open: float = 0.0,
-                 update_force_close: float = 0.0):
+                 update_force_close: float = 0.0, chunk_size: int = 16):
         super().__init__()
         # H1 修复开关（10-05）：True = direction 逐位置取前缀滚动均值 (B,T,gen_dim)，
         # 训练与增量解码同一语义；False = 旧行为整段均值 (B,gen_dim)（训练看到未来、增量第 2 步起只剩 1 token）
@@ -131,7 +131,7 @@ class ControllerModel(nn.Module):
         self.mixers = nn.ModuleList([
             GatedDeltaNet(dim=ctrl_dim, num_heads=ctrl_heads, qk_norm=True, attn_temp=True,
                           max_seq_length=max_seq_length, alpha_init=-2.0, beta_init=2.0,
-                          chunk_wy=chunk_scan)
+                          chunk_wy=chunk_scan, chunk_size=chunk_size)
             for _ in range(ctrl_layers)])
         # ① 压缩记忆投影：S (B, H_ctrl, D_head, D_head) → mem_query (M, H_ctrl, D_head) einsum
         #   → (B, M, D_head) → Linear(D_head, 2*gen_head_dim) → chunk → (mk, mv)
@@ -207,7 +207,8 @@ class ControllerModel(nn.Module):
                                                        torch.Tensor, torch.Tensor]]]] = None,
                 use_cache: bool = False,
                 start_pos: int = 0,
-                init_state: Optional[List[Tuple[torch.Tensor, torch.Tensor]]] = None
+                init_state: Optional[List[Tuple[torch.Tensor, torch.Tensor]]] = None,
+                external_input: Optional[torch.Tensor] = None
                 ) -> Tuple[ControllerOutput, Optional[List[Optional[Tuple[torch.Tensor, torch.Tensor,
                                                                           torch.Tensor, torch.Tensor]]]]]:
         """Controller 前向：产出 3 类控制信号 + 各层 mixer cache（增量解码用）。
@@ -219,6 +220,9 @@ class ControllerModel(nn.Module):
             start_pos: 当前 token 在序列中的位置（RoPE 用；增量解码=已生成 token 数）
             init_state: 10-20 TBPTT，上一段 signals.state；全量前向从该状态接着算
                 （不与 past_kv 同用；direction 前缀均值不跨段；R66 保持值 x̃ 也不跨段，段首恒更新）
+            external_input: (B, T, gen_dim) 外部上下文输入；非 None 时代替共享 embedding 输出
+                （controller_input_source='block0' 由 Generator 传主干第 0 层输出）。无新增参数，
+                embedding 权重仍保留以兼容旧 checkpoint；None 时完全走旧路径。
 
         Returns:
             signals: ControllerOutput（mem_kv / film_per_layer / direction）
@@ -228,9 +232,11 @@ class ControllerModel(nn.Module):
         仅在外部 use_cache=False 时丢弃 presents。开销可忽略（2 层小模型）。
         """
         B, T = token_ids.shape
-        # 共享 embedding：token_ids → (B, T, gen_dim)（与 Generator 同源词表）
+        # 共享 embedding：token_ids → (B, T, gen_dim)（与 Generator 同源词表）；
+        # external_input 非 None 时改读主干第 0 层上下文输出（同形状，零新增参数）。
         # ctrl_dim != gen_dim 时经 input_proj 投影到 (B, T, ctrl_dim)
-        x = self.embedding(token_ids) * math.sqrt(self.gen_dim)
+        x = (external_input if external_input is not None
+             else self.embedding(token_ids) * math.sqrt(self.gen_dim))
         if self.input_proj is not None:
             x = self.input_proj(x)
         x = self.ln_pre(x)
@@ -309,8 +315,9 @@ class ControllerModel(nn.Module):
             # 累计 (和, 个数) 挂在 presents 末尾（mixer cache 之后），下一步从 past_kv 同位置取回。
             prev = (past_kv[self.ctrl_layers]
                     if (past_kv is not None and len(past_kv) > self.ctrl_layers) else None)
-            tri = torch.tril(torch.ones(T, T, dtype=x.dtype, device=x.device))
-            csum = torch.matmul(tri, x)  # (B, T, ctrl_dim)；下三角 matmul 代替 cumsum，DML 无回退
+            # torch.cumsum 在 DML 上原生无 CPU 回退，且与 tril@x 前向/反向逐位相等
+            # （r101a 形状 B6·T256·D256 实测 maxdiff=0.0、grad_maxdiff=0.0）；省掉 T×T 三角缓存。
+            csum = torch.cumsum(x, dim=1)  # (B, T, ctrl_dim)
             n0 = 0
             if prev is not None:
                 csum = csum + prev[0].unsqueeze(1)

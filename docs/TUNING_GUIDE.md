@@ -2,6 +2,8 @@
 
 生成质量主要受三个采样参数影响：`scripts/chat.py` 通过命令行参数（`--temperature` / `--top-k` / `--repetition-penalty`）传入；`tools/dialogue_interactive.py` 则持久化到仓库根的 `chat_config.json`。
 
+> **参数口径（2026-12-23）**：`scripts/chat.py` 默认 `temperature=0.7 / top_k=40 / repetition_penalty=2.0`；`scripts/generate.py` CLI 默认 `temperature=0.8 / top_k=50 / repetition_penalty=1.4`（IGMCG 候选生成期固定 2.0）。重复惩罚为**加性频率惩罚**（`logits - penalty * count`，`models/sampling.py:apply_repetition_penalty`），支持增量 `freq` 计数避免每步重建 `Counter`。新增 `--kv-window-trim on|off`（默认 on，数值等价提速，不改变生成参数语义）；采样还支持 `top_p` / `min_p` 截断，min_p/top_p/全 -inf 回退的同步已合并为单次判定。
+
 | 参数 | 含义 | 经验范围 | 本项目推荐 |
 |------|------|----------|------------|
 | `temperature` | 采样温度，越高越随机 | 0.3 – 1.2 | 0.65 |

@@ -79,3 +79,9 @@ Temp/
 
 # 基准/剖析的原始 console 输出与被取代的 pilot 结果（2026-09-28 挪入，正式 JSON 仍提交）
 baselines/_archive/
+
+# 本地验证临时产物（pytest basetemp、DML smoke 输出目录与控制台日志，2026-12-23）
+.pytest_tmp*/
+smoke_dml_*/
+smoke_humanized_*/
+/*_1223.out

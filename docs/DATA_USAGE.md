@@ -6,6 +6,7 @@
 data/
 ├── pretrain_corpus/        # 主训练语料（merged.txt / merged_sample.txt，本地不入库）
 │   ├── merged.txt          # 默认训练语料（configs/pretrain.yaml 引用）
+│   ├── merged_288k_enprose.txt  # 2026-12 主线语料（configs/config_train_8k_r101a.yaml 引用，vocab_size 12000）
 │   ├── merged_sample.txt   # 小样本调试用
 │   └── raw/                # 原始爬取语料（本地）
 ├── datasets/              # 原始 QA 数据（仅本地保留，未上传 git），每文件「问题行 / 答案行」交替

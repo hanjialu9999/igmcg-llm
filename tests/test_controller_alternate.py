@@ -26,8 +26,9 @@ def _controller_ratio(cfg, key='controller'):
 
 
 def test_new_controller_configs_alternate():
+    # 提取轮次号即可（兼容 rNsK / rNb / r101a_c32 等变体后缀）；命名不影响下面对所有 r45+ 配置的约束
     names = [os.path.basename(p) for p in glob.glob(os.path.join(ROOT, 'configs', 'config_train_8k_r*.yaml'))
-             if int(re.search(r'_r(\d+)(?:s\d+|[a-z])?\.yaml$', p).group(1)) >= 45]  # rNsK = rN 换 init_seed；rNb 等 = 变体
+             if int(re.search(r'_r(\d+)', p).group(1)) >= 45]
     assert 'config_train_8k_r45.yaml' in names
     for name in names:
         cfg = _load(name)

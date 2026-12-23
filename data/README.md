@@ -5,6 +5,7 @@
 | 路径 | 说明 | 是否入库 |
 |------|------|----------|
 | `pretrain_corpus/merged.txt` | 默认主训练语料（中文+英文混合），`configs/pretrain.yaml` 引用。 | 否（本地） |
+| `pretrain_corpus/merged_288k_enprose.txt` | 2026-12 主线语料，`configs/config_train_8k_r101a.yaml` 引用（vocab_size 12000、max_seq_length 256）。 | 否（本地） |
 | `pretrain_corpus/merged_sample.txt` | 小样本版，用于快速调试。 | 否（本地） |
 | `pretrain_corpus/raw/` | 原始爬取语料。 | 否（本地） |
 | `pretrain_corpus/MANUAL.md` | 语料说明文档。 | **是** |

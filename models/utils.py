@@ -51,20 +51,132 @@ def cli_guard(func):
     return wrapper
 
 
-def _cpu_offload(obj):
+def _tensor_view_key(t: torch.Tensor):
+    """唯一标识一个张量视图（存储 + 偏移 + 形状/步幅），用于 tied 权重去重。
+
+    state_dict() 中 tied 权重是「同一 storage、不同 Tensor 对象」，因此不能用 id(t)；
+    按存储+视图去重可覆盖 CPU/CUDA 源，且不同 view 不会误共用。
+    DML 的 OpaqueTensorImpl 无 storage/data_ptr，此时退化为 id(t)（不会抛错）。
+    """
+    if t.device.type != 'cpu' and t.device.type != 'cuda':
+        return ('opaque', str(t.device), id(t))
+    try:
+        st = t.untyped_storage()
+        return (str(t.device), st.data_ptr(), st.size(),
+                t.storage_offset(), tuple(t.shape), tuple(t.stride()))
+    except (NotImplementedError, RuntimeError):
+        return ('opaque', str(t.device), id(t))
+
+
+def _cpu_offload(obj, _memo=None):
     """递归把任意嵌套结构中的张量搬到 CPU，并把 numpy 数组/标量转为 torch 张量或原生类型
-    （用于保存可移植 checkpoint：避免 pickle 中出现 numpy 反序列化全局符号）。"""
+    （用于保存可移植 checkpoint：避免 pickle 中出现 numpy 反序列化全局符号）。
+
+    12-23：同一底层存储视图在单次转换中只做一次 .cpu()，让 tied 权重（embedding /
+    output_head / controller.embedding）在 checkpoint 中共享同一份 CPU 存储，
+    torch.save 只会写一份数据；不改变任何数值，旧 checkpoint 照常加载。
+    """
+    if _memo is None:
+        _memo = {}
     if isinstance(obj, np.ndarray):
         return torch.from_numpy(np.ascontiguousarray(obj)).cpu()
     if isinstance(obj, np.generic):
         return obj.item()
     if hasattr(obj, 'detach') and hasattr(obj, 'cpu'):
-        return obj.detach().cpu()
+        key = _tensor_view_key(obj) if isinstance(obj, torch.Tensor) else None
+        if key is None:
+            return obj.detach().cpu()
+        if key not in _memo:
+            _memo[key] = obj.detach().cpu()
+        return _memo[key]
     if isinstance(obj, dict):
-        return {k: _cpu_offload(v) for k, v in obj.items()}
+        return {k: _cpu_offload(v, _memo) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
-        return type(obj)(_cpu_offload(v) for v in obj)
+        return type(obj)(_cpu_offload(v, _memo) for v in obj)
     return obj
+
+
+def deep_cpu_copy(obj, _memo=None):
+    """与 _cpu_offload 同样的递归/去重语义，但每个唯一张量视图强制拷贝一份独立 CPU 存储。
+
+    用于训练快照与 best_state：既保证快照与在线权重隔离（Sleep 原地更新不污染回滚基线），
+    又保留 tied 权重之间的共享，避免内存中多存两份词表副本。
+    """
+    if _memo is None:
+        _memo = {}
+    if isinstance(obj, np.ndarray):
+        return obj.copy()  # 与 _cpu_offload 对齐：快照不得与外部共享 numpy 存储
+    if isinstance(obj, np.generic):
+        return obj.item()
+    if isinstance(obj, torch.Tensor):
+        key = _tensor_view_key(obj)
+        if key not in _memo:
+            _memo[key] = obj.detach().to('cpu', copy=True)
+        return _memo[key]
+    if isinstance(obj, dict):
+        return {k: deep_cpu_copy(v, _memo) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return type(obj)(deep_cpu_copy(v, _memo) for v in obj)
+    return obj
+
+
+def _tied_state_aliases(model: torch.nn.Module):
+    """返回 state_dict 中指向同一 Parameter 的别名键映射 {alias_key: primary_key}。
+
+    named_parameters 必须 remove_duplicate=False：DML 张量是 OpaqueTensorImpl、
+    无 storage/data_ptr，无法从张量本身识别 tied 关系，只有 Parameter 身份可靠。
+    """
+    primary = {}
+    alias = {}
+    for name, p in model.named_parameters(remove_duplicate=False):
+        pid = id(p)
+        if pid in primary:
+            alias[name] = primary[pid]
+        else:
+            primary[pid] = name
+    return alias
+
+
+def verify_tied_dedup(sd: dict, model: torch.nn.Module) -> None:
+    """防复发硬校验：tied 别名键在导出的 CPU state_dict 中必须指向同一份存储。
+
+    若不共享（例如未来有人绕过 state_dict_cpu 直接 .clone() 词表），立即抛错，
+    避免 silent 多存 2 份词表（r100a 旧 ckpt 即因此多占 23.3MB）。
+    只在保存时调用一次，开销仅遍历 tied 别名键（通常为 2~3 个）。
+    """
+    alias = _tied_state_aliases(model)
+    for k, pk in alias.items():
+        if k not in sd or pk not in sd:
+            continue  # 兼容裁剪过的 state_dict（如只取部分键的诊断脚本）
+        a, b = sd[k], sd[pk]
+        if a is b:
+            continue
+        try:
+            same = a.untyped_storage().data_ptr() == b.untyped_storage().data_ptr()
+        except (NotImplementedError, RuntimeError):
+            same = False  # DML OpaqueTensorImpl 无 storage：对象不同即视为未去重
+        if not same:
+            raise RuntimeError(
+                f'[dedup] tied 权重未共享存储：{k} 与 {pk} 将重复保存整份词表，'
+                f'请改用 state_dict_cpu()/deep_cpu_copy()')
+
+
+def state_dict_cpu(model: torch.nn.Module, copy: bool = False):
+    """模型 state_dict 转 CPU，并按 Parameter 身份去重 tied 权重（零数值风险）。
+
+    copy=False 用于保存 checkpoint（.cpu()，与 _cpu_offload 一致）；
+    copy=True 用于快照/best_state（强制独立 CPU 存储，与在线权重隔离）。
+    """
+    sd = model.state_dict()
+    alias = _tied_state_aliases(model)
+    memo = {}
+    convert = (lambda v: deep_cpu_copy(v, memo)) if copy else (lambda v: _cpu_offload(v, memo))
+    out = {}
+    for k, v in sd.items():
+        pk = alias.get(k)
+        out[k] = out[pk] if pk is not None and pk in out else convert(v)
+    verify_tied_dedup(out, model)
+    return out
 
 
 def optimizer_param_groups(model: torch.nn.Module, weight_decay: float):
@@ -125,7 +237,7 @@ def save_checkpoint(model: torch.nn.Module,
     # 保存为 CPU 张量，保证在任意设备（含 DML/CUDA）上都能用 weights_only=True 加载
     save_dict = {
         'epoch': epoch,
-        'model_state_dict': _cpu_offload(model.state_dict()),
+        'model_state_dict': state_dict_cpu(model),
         'optimizer_state_dict': _cpu_offload(optimizer.state_dict()),
         'best_loss': best_loss,
         'vocab_size': vocab_size,
@@ -216,7 +328,7 @@ def save_final_model(model: torch.nn.Module,
     final_model_path = os.path.join(checkpoint_dir, 'final_model.pt')
     # 保存为 CPU 张量，保证在任意设备上都能用 weights_only=True 加载
     torch.save({
-        'model_state_dict': _cpu_offload(model.state_dict()),
+        'model_state_dict': state_dict_cpu(model),
         'vocab_size': len(vocab),
     }, final_model_path)
 

@@ -81,6 +81,33 @@ def test_trim_chunked_and_new_sequence_resets_position():
     assert m._kv_abs_pos == X.size(1)
 
 
+def test_generate_default_trim_bounds_cache_and_restores_state():
+    """12-23：generate() 默认开裁剪省缓存，但长度上限与裁剪前一致、且不污染模型状态；
+    仅调用方此前显式 set_kv_window_trim(True) 才允许超过 max_seq_length。"""
+    m = _build(**R58)
+    x = X[:, :6][0].tolist()
+    kw = dict(max_length=12, temperature=0.0, top_k=0, repetition_penalty=0.0,
+              min_length=1, eos_id=-1, device='cpu')
+    with torch.no_grad():
+        out_off = m.generate(x, kv_window_trim=False, **kw)
+        assert not m._kv_window_trim
+        out_on = m.generate(x, kv_window_trim=True, **kw)
+        assert not m._kv_window_trim  # 结束后恢复原状态
+        out_cap = m.generate(x, max_length=40, kv_window_trim=True,
+                             **{k: v for k, v in kw.items() if k != 'max_length'})
+        assert not m._kv_window_trim
+        assert m.set_kv_window_trim(True) == 3
+        out_over = m.generate(x, max_length=40,
+                              **{k: v for k, v in kw.items() if k != 'max_length'})
+        assert m._kv_window_trim  # 调用方显式开启的状态保持
+        out_off_forced = m.generate(x, kv_window_trim=False, **kw)
+        assert m._kv_window_trim  # 显式 False 临时关闭后仍恢复原状态
+    assert out_on == out_off  # 精确窗口裁剪数值等价，贪心输出逐 token 一致
+    assert out_off_forced == out_off  # 显式 False 可覆盖模型级开启状态
+    assert len(out_cap) - len(x) == m.max_seq_length - len(x)  # 默认裁剪不放开长度上限
+    assert len(out_over) - len(x) == 40  # 显式开启才允许超长
+
+
 def test_global_layers_not_trimmed():
     m = _build(**dict(R58, attn_window=0))
     with torch.no_grad():

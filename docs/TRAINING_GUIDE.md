@@ -2,9 +2,11 @@
 
 ## 训练流程总览
 
-1. 准备语料 → `data/pretrain_corpus/merged.txt`（本地语料，**不纳入仓库**）
-2. 运行训练 → `python scripts/train.py --config configs/pretrain.yaml`
+1. 准备语料 → `data/pretrain_corpus/merged.txt`（规范默认）或主线 `merged_288k_enprose.txt`（本地语料，**不纳入仓库**）
+2. 运行训练 → `python scripts/train.py --config configs/pretrain.yaml`（规范默认）；或主线 `python scripts/train_stages.py --config configs/config_train_8k_r101a.yaml --checkpoint checkpoints_train_8k_r100a/final_model.pt --out-dir <输出目录>`（Wake/Sleep/Consolidation 分阶段）
 3. 产物 → `checkpoints/final_model.pt` + `checkpoints/vocab.json`
+
+> **2026-12-23 当前主线**：新实验从 `configs/config_train_8k_r101a.yaml` 抄起（Controller + 可学软窗口 + `inner_penalty` 睡眠自训练），详见 `configs/README.md`。下文 `pretrain.yaml` 片段仍是规范默认配置的教学示例。
 
 ## 关键配置（configs/pretrain.yaml）
 
@@ -57,7 +59,9 @@ data:
 - **早停**：连续 `early_stop_patience` 个 epoch 无提升则停止。
 - **检查点清理**：仅保留最近若干 epoch 与最佳模型。
 - **SELv2 默认增强调度**：`pretrain.yaml` 默认带 `training.enhancement_schedule`（SELv2 8 段：1 全开 + 1 全关极端 + 6 局部，attn_temp 仅全关段关），即默认训练按分段选择性增强训练；`validate` 强制全开。受控对比可用 `config_cmp_{enh,sel,selv2}_full.yaml` 手动顺序训练三模型。
-- **Controller 默认交替（r45 起）**：开 `controller` 的配置默认带 `training.enhancement_schedule: [{controller: true}, {controller: false}]`，按 batch 循环一步开一步关（`scripts/train.py:257-260`，缺省键补 True）；新配置从 `config_train_8k_r45.yaml` 抄起。它与 `enhancement_off_prob`、`curriculum_anneal` 互斥（`scripts/train.py:792`）。开关比例的对照见 `config_train_8k_r46.yaml`（开 1/3）。
+- **Controller 默认交替（r45 起）**：开 `controller` 的配置默认带 `training.enhancement_schedule`，按 batch 循环交替开关（缺省键补 True）；r45 为 1:1，r46 为 1/3 对照，r101a 为 4 段循环（controller × qk_norm 错开）。它与 `enhancement_off_prob`、`curriculum_anneal` 互斥。历史规则来源见 `config_train_8k_r45.yaml`，**新配置从 `config_train_8k_r101a.yaml` 抄起**。
+- **内/外惩罚 + 睡眠自训练（r101a，`models/inner_penalty.py` + `scripts/train_stages.py`）**：`model.inner_penalty.enabled: true` 时启用 Wake（保存锚点）→ Sleep（不吃新外部数据，自生成文本自训 + λ_int 自调）→ Consolidation（以 held 外惩罚作接受门，不达标逐位回滚）；一夜双超日周期（前半夜深睡占优、后半夜 REM 延长，预算恒定）。要求 `gate_cost_lambda == 0` 避免重复计价。默认全关，旧训练路径零变更。
+- **DML 长序列提速（2026-12-23）**：`models/mixers.py:_soft_window_bias` 改 1D 距离表查表（前向/梯度逐位等价，T1024 整步 −27%）；生成期滑窗层 KV 缓存默认裁剪（`--kv-window-trim on`，`TransformerModel.generate(kv_window_trim=None)`），128 步解码 1.22×、缓存 192→72 token。DML 训练必须使用 `F:/Projects/.amd_venv/Scripts/python.exe` 解释器（`privateuseone:0`），并保留 `scripts/train.py` 的 `_dml_foreach_lerp` 安全补丁。
 
 ## 监控训练
 

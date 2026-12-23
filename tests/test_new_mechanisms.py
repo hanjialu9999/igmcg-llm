@@ -3490,3 +3490,90 @@ def test_checkpoint_autoload_swiglu_conversion():
                               ckpt_sd['blocks.0.ffn.w3.weight']], dim=0)
     assert torch.equal(w13_loaded, w13_expected), "w13 权重应等于 cat([w1, w3], dim=0)"
 
+
+def test_sampling_incremental_freq_and_sync_merge_parity():
+    """12-23：增量 freq 计数 + 单次 all_inf 同步与旧逐次判定路径逐位等价。"""
+    from collections import Counter
+    from models.sampling import sample_next_token, apply_repetition_penalty
+    dev = 'cpu'
+    torch.manual_seed(1234)
+    logits = torch.randn(40)
+    ids = [3, 3, 5, 7, 7, 7, 11]
+    freq = Counter(ids)
+    a = apply_repetition_penalty(logits.clone(), ids, 0.7, dev)
+    b = apply_repetition_penalty(logits.clone(), ids, 0.7, dev, freq=freq)
+    assert torch.equal(a, b), "增量 freq 与 Counter(generated_ids) 惩罚结果须逐位一致"
+    for top_k, min_p, top_p, temp, rep in [
+        (0, 0.0, 1.0, 0.0, 0.5),
+        (10, 0.3, 0.9, 0.8, 1.2),
+        (0, 0.95, 0.5, 1.0, 0.0),
+        (5, 0.0, 0.8, 0.0, 2.0),
+    ]:
+        kw = dict(temperature=temp, repetition_penalty=rep, generated_ids=ids,
+                  ngram_fn=None, ngram_weight=0.0, device=dev, pad_id=0, sep_id=4,
+                  eos_id=2, generated_len=3, min_length=1, eos_penalty=0.0,
+                  top_k=top_k, vocab_size=40, raw_logits=logits,
+                  temperature_applied=False, bos_id=1, top_p=top_p, min_p=min_p)
+        # 随机采样需固定 RNG 才能比较 freq 透传的等价性；贪心模式天然确定
+        torch.manual_seed(99)
+        a = sample_next_token(logits.clone(), **kw)
+        torch.manual_seed(99)
+        b = sample_next_token(logits.clone(), freq=freq, **kw)
+        assert a == b
+    # 全 -inf 回退：pad/sep/bos/eos 全屏蔽后仍产出合法 token，且增量计数路径一致
+    dead = torch.full((40,), float('-inf'))
+    kw = dict(temperature=0.0, repetition_penalty=0.0, generated_ids=ids,
+              ngram_fn=None, ngram_weight=0.0, device=dev, pad_id=0, sep_id=4,
+              eos_id=2, generated_len=3, min_length=1, eos_penalty=0.0,
+              top_k=0, vocab_size=40, raw_logits=torch.randn(40),
+              temperature_applied=False, bos_id=1, top_p=0.5, min_p=0.5)
+    tok = sample_next_token(dead, **kw)
+    assert tok not in (0, 1, 2, 4), "全 -inf 回退应避开 pad/sep/bos/eos"
+    assert tok == sample_next_token(dead, freq=freq, **kw)
+
+
+def test_incremental_freq_wiring_matches_counter_snapshot():
+    """12-23：generate 与批量候选解码透传的 freq 始终等于当时 Counter(generated)。"""
+    from collections import Counter
+    import models.transformer as tf
+    import scripts.generate as sg
+    orig_tf, orig_sg = tf.sample_next_token, sg.sample_next_token
+    calls_tf, calls_sg = [], []
+    try:
+        tf.sample_next_token = lambda lt, **kw: (
+            calls_tf.append((list(kw['generated_ids']),
+                             None if kw.get('freq') is None else dict(kw['freq']))) or orig_tf(lt, **kw))
+        sg.sample_next_token = lambda lt, **kw: (
+            calls_sg.append((list(kw['generated_ids']),
+                             None if kw.get('freq') is None else dict(kw['freq']))) or orig_sg(lt, **kw))
+        m = _small()
+        m.eval()
+        with torch.no_grad():
+            m.generate([1, 5, 6, 7], max_length=6, temperature=0.0,
+                       repetition_penalty=1.2, top_k=0, top_p=1.0, min_p=0.0,
+                       min_length=1, eos_id=-1, device='cpu', kv_window_trim=False)
+            sg._generate_candidates_batch(
+                m, [1, 5, 6, 7], [0.0, 0.8], max_length=5, top_k=0,
+                rep_penalty=1.2, device='cpu', ngram_fn=None, ngram_weight=0.0,
+                pad_id=0, sep_id=4, eos_id=-1, min_length=1, bos_id=1)
+    finally:
+        tf.sample_next_token, sg.sample_next_token = orig_tf, orig_sg
+    assert calls_tf and all(f == Counter(ids) for ids, f in calls_tf)
+    assert calls_sg and all(f == Counter(ids) for ids, f in calls_sg)
+
+
+def test_generate_default_device_follows_model():
+    """12-23：generate 不传 device 时跟随模型参数设备（DML 上不再默认落 CPU）。"""
+    try:
+        import torch_directml
+        dev = torch_directml.device()
+    except Exception:
+        dev = torch.device('cpu')
+    m = _small().to(dev)
+    kw = dict(max_length=4, temperature=0.0, top_k=0, repetition_penalty=0.0,
+              min_length=1, eos_id=-1, kv_window_trim=False)
+    with torch.no_grad():
+        out_def = m.generate([1, 5, 6, 7], **kw)
+        out_exp = m.generate([1, 5, 6, 7], device=str(dev), **kw)
+    assert out_def == out_exp, "默认 device 与显式传模型设备应逐 token 一致"
+

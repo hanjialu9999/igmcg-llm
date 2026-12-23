@@ -277,3 +277,25 @@ def test_attention_forward_without_dead_code():
             is_masked = mask[q, k].item() != 0
             assert is_masked == should_mask, (
                 f"删除死代码后掩码错误 mask[{q},{k}]: 期望 masked={should_mask}, 实际 {is_masked}")
+
+
+def test_dml_nan_to_num_equivalence_and_no_cpu_fallback():
+    """_dml_nan_to_num 与 torch.nan_to_num 逐位等价，且在 DML 上无 CPU 回退。"""
+    import warnings
+    from models.transformer import _dml_nan_to_num
+    vals = [float('nan'), float('inf'), float('-inf'), 1e31, -1e31, 1.5, -2.0, 0.0]
+    devices = [torch.device('cpu')]
+    try:
+        import torch_directml
+        devices.append(torch_directml.device())
+    except ImportError:
+        pass
+    for dev in devices:
+        x = torch.tensor(vals, device=dev, dtype=torch.float32)
+        ref = torch.nan_to_num(x, nan=0.0, posinf=0.0, neginf=-30.0)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            got = _dml_nan_to_num(x, nan=0.0, posinf=0.0, neginf=-30.0)
+        assert torch.equal(got.cpu(), ref.cpu())
+        fb = [str(w.message) for w in caught if 'fall back to run on the CPU' in str(w.message)]
+        assert not fb, f'DML CPU 回退: {fb[:2]}'

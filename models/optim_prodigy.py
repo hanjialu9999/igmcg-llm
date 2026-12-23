@@ -135,8 +135,12 @@ class Prodigy(Optimizer):
 
         if not delta_terms:
             return loss
-        delta_numerator = torch.stack(delta_terms).sum().item()
-        d_denom = torch.stack(denom_terms).sum().item()
+        # 免费提速：两次标量 .item() 合并为一次 .tolist() 同步（DML 每步省 1 次同步）；
+        # 两个求和各自独立、顺序不变，数值逐位一致。
+        delta_numerator, d_denom = torch.stack([
+            torch.stack(delta_terms).sum(),
+            torch.stack(denom_terms).sum(),
+        ]).tolist()
         if d_denom == 0.0:
             return loss
 

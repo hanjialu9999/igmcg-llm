@@ -2,7 +2,7 @@
 
 基于 Transformer 的中文 LM 训练 / 推理项目，融合自定义混合架构（注意力 × SSM × IGMCG 直觉引导解码）与统计式 n-gram 双轨解码。目标是在 CPU / AMD iGPU（DirectML）等低资源设备上也能训练并跑出连贯的中文生成。
 
-当前状态（2026-09-28，R42）：全量测试 **998 passed / 2 skipped / 2 xfailed**；DML 训练实测 **7346 tok/s**（12 层，R38 优化后）。
+当前状态（2026-12-23）：全量测试 **1403 passed / 2 skipped / 2 xfailed**；主线生产配置 `configs/config_train_8k_r101a.yaml`（Controller + 软窗口 + 内/外惩罚睡眠自训练），r101a DML 端到端 smoke **EXIT=0、CPU 回退 0**；长序列训练步 DML 实测 T1024（B=6）**2717.1 ms / 2261 tok/s**（软窗口查表优化后，较优化前 3719.1 ms 提速 27%）。
 
 ## 特性
 
@@ -26,6 +26,12 @@
 - **解码 / 训练类**：n-gram 融合（ngram_fusion）、IGMCG 多候选解码、QAT 量化感知训练（qat_bits，LSQ-STE）、CharMerge（char_merge）、层跳过（layer_skip）、层共享（share_attn_proj / share_ffn / share_norm）。
 - **双模型编排（R42）**：独立 **Controller**（GatedDeltaNet，`controller` + `controller_dim/heads/layers/mem_slots`，默认 2 层、r42 配置 1 层）与 Generator 共享 embedding，产出 3 类控制信号：①mem_kv 压缩记忆（注入 attention，与 MemoryBank `cat(dim=1)` 合并）②FiLM per-layer 调制 ③direction 方向偏置。信号投影零初始化 → 中性起步，旧权重向后兼容；`controller_warmup_frac` 三阶段训练（前 N% epoch 关 Controller）。**r45 起默认按步交替开关 Controller**（`training.enhancement_schedule` 切 `controller` 键，见 `configs/README.md`）：生成盲评胜过一直开，主模型关掉 Controller 也能单独用，训练快 16%。与 `mixer=linear2d/hybrid_linear2d` 互斥。
 
+### 近期机制与优化（2026-12）
+- **睡眠自训练 / 内惩罚（`models/inner_penalty.py` + `scripts/train_stages.py`，r101a 配置启用）**：Wake（外部语料训练并保存锚点）→ Sleep（不吃新外部数据，自生成文本自训 + 自调 λ_int）→ Consolidation（用 held 外惩罚做接受门，不达标逐位回滚）；一夜双超日周期（前半夜深睡占优、后半夜 REM 延长，预算恒定）。默认全关，旧训练路径零变更。
+- **软窗口查表等价提速（`models/mixers.py:_soft_window_bias`）**：先算 `(H, d_max+1)` 1D 距离表再查表展开，替代 O(T²) 全矩阵 softplus；前向/梯度逐位等价，T1024 整步 −27%。
+- **KV 缓存默认裁剪（`set_kv_window_trim` / `--kv-window-trim on|off`）**：增量解码时滑窗层 KV 只留最近 `window / max_width+10τ` 个 token（软窗口尾权重 < e^-10，数值等价），避免每步复制/量化不断增长的整段历史；实测 128 步解码 1.22×、缓存 192→72 token，生成逐 token 一致；`generate()` 结束自动恢复原裁剪状态、`device=None` 默认跟随模型参数设备。
+- **控制器输入源与分块（`controller_input_source` / `controller_chunk_size`）**：可选输入口径与控制器分块大小独立配置，见 `configs/config_train_8k_r101a_c32.yaml` / `_block0.yaml`（单变量实验配置，待训练与双盲评定论）。
+
 ## 目录结构
 
 ```
@@ -34,12 +40,14 @@ models/          模型与基础设施
                   mixers.py       (SlidingWindow/Linear/AxialLinear/Differential/GatedDeltaNet/MambaSSM(+CAST)/SwiGLU)
                   moe.py          (MoELayer: dense MoE, top-k 路由 + 负载均衡 + z-loss)
                   norms.py / rope.py / memory.py / sampling.py / layers.py (CharMerge)
+                  inner_penalty.py (内/外惩罚 + 睡眠自训练阶段状态机)
                   model_config.py (ModelConfig dataclass, 全特性开关) / state.py (BlockState) / constants.py
                   data_utils.py   (BaseTokenizer: 字符级零 OOV + 字节回退 + CharTokenizer/BPE)
                   config_loader.py (load_config / build_model) / checkpoint.py (load_model, 自动旧权重转换)
                   device.py       (get_device / apply_cpu_threads)
 scripts/         入口与数据处理
                    train.py        训练主程序 (--config)
+                   train_stages.py 分阶段训练入口（Wake / Sleep / Consolidation，读 inner_penalty 配置）
                    train_finetune.py  微调训练（QA 两阶段：预训练底座 → 微调，产出 best_finetuned_model.pt）
                    generate.py     生成 API: generate_text / generate_igmcg / NGramModel
                    chat.py         对话式 CLI (--model / --vocab / --device / --max-length / --temperature / --top-k / --repetition-penalty)
@@ -49,7 +57,7 @@ scripts/         入口与数据处理
 configs/         所有 YAML 配置 (pretrain.yaml 为规范默认；config_full_dml.yaml 为 DML 生产配置)
 experiments/     实验 / 诊断 / 一次性脚本（可独立运行，自带路径修正）
 tools/           检查与监控工具 (view_model / compare_epochs / dialogue / dialogue_interactive / monitor/ ...)
-tests/           正式 pytest 单元测试（已纳入 git 跟踪，当前 977 passed / 2 skipped / 1 xfailed）
+tests/           正式 pytest 单元测试（已纳入 git 跟踪，当前 1403 passed / 2 skipped / 2 xfailed）
 test/            本地自测沙箱（gitignore，仅本机运行，不入库）
 data/            语料 (pretrain_corpus/) 与数据集 (datasets/)
 logs/            运行日志
@@ -154,6 +162,7 @@ python scripts/data_manager.py to-jsonl   # 转换为 jsonl（可选）
 | `--igmcg` / `--igmcg-candidates` | 开启 IGMCG 及候选数 | 关 / 5 |
 | `--intuition` | 7 维直觉向量（逗号分隔） | 全 0.5 |
 | `--model` / `--vocab` | 显式指定权重 / 词表 | `checkpoints/` |
+| `--kv-window-trim` | 增量解码时滑窗层 KV 缓存裁剪（`on` / `off`，数值等价提速） | `on` |
 
 > **DML 推理**：权重统一先加载到 CPU 再 `.to(device)` 搬运，生成路径改用 `torch.no_grad()`（DML 后端不支持 `inference_mode`，会报 `Cannot set version_counter for inference tensor`）。
 
@@ -179,6 +188,9 @@ score = 1.5 * 连贯度(coh) + 0.15 * 流畅度 + 0.15 * 风格匹配 - 2.5 * �
 - **GatedDeltaNet chunk_scan**：T=16 快 2.3× / T=32 快 4.1× / T=64 快 7.2×（增量解码 T=1 略慢 0.84×，绝对差 0.6ms 可忽略）。
 - **生成（DML，2026-07 数据）**：基线 top-k 约 40 tok/s；IGMCG 开约 12 tok/s。纯注意力模型 **CPU** 生成约 107 tok/s（KV-cache，4 线程）；IGMCG 多候选经批量化前向，有效吞吐约 290 tok/s（含打分）。
 - **n-gram 先验**：解码期按需计算（仅遍历与上下文相关的少量 token），开销可忽略。
+- **DML 训练（2026-12-23，r101a，B=6、同 train.py lerp 安全补丁）**：T256 / T512 / T1024 = 334.8 / 918.8 / 3719.1 ms（软窗口查表优化前）；优化后 T1024 = **2717.1 ms / 2261 tok/s**（−27%，零回退，输出与梯度逐位等价）。
+- **KV 缓存裁剪（2026-12-23，DML、r100a ckpt）**：128 步增量解码 8313.2 → 6787.6 ms（1.22×），缓存长度 192 → 72 token；`generate()` 64 prompt + 128 贪心 4921.5 → 4426.8 ms（1.11×），生成 token 逐位一致。
+- **采样同步清理（2026-12-23，DML）**：增量 `freq` + 合并 `.all()` 同步，200 步 13.644 → 13.514 ms/step（1.01×，属代码卫生改进）。
 
 > 说明：DML 上 `torch.compile` 不可用（`backend='directml'` 无效，OpaqueTensorImpl 存储访问报错），手动算子级优化是唯一提速路径（R38 已验证）。
 
@@ -202,6 +214,18 @@ score = 1.5 * 连贯度(coh) + 0.15 * 流畅度 + 0.15 * 风格匹配 - 2.5 * �
 ## 文档索引
 
 - `CHANGELOG.md`：主要修复与功能变更（本地维护，不入库，对照提交历史）。
+- `AGENT_MEMORY.md`：项目长期记忆与轮次结论索引（本地 `.git/info/exclude` 排除，不入库）。
 - `configs/README.md`：各训练 / 推理配置说明。
-- `docs/`：`TRAINING_GUIDE.md`、`TUNING_GUIDE.md`、`MODEL_USAGE_GUIDE.md`、`DATA_USAGE_GUIDE.md` 等。
+- `docs/`：`TRAINING_GUIDE.md`、`TUNING_GUIDE.md`、`MODEL_USAGE_GUIDE.md`、`DATA_USAGE.md`、`README.md`；`ARCHITECTURE.md` 为 2026-10-19 的 R42 历史快照（顶部已标注过时边界），当前架构以本文件与近期配置为准。
 - `models/README.md`、`scripts/README.md`、`experiments/README.md`、`tools/README.md`、`data/README.md`：分模块说明。
+
+## 许可
+
+[![License: PNCNA-1.0](https://img.shields.io/badge/License-PNCNA--1.0-red.svg)](LICENSE)
+
+本项目采用 **Personal Non-Commercial, No-Anthropic License (PNCNA-1.0)**（自定义 SPDX：`LicenseRef-PNCNA-1.0`），属**源码可用（Source-Available）**，**不是 OSI 开源协议**，GitHub 会显示为 `Other`：
+
+- **允许**：自然人出于个人非商业的学习、研究、本地修改与运行（改了不上传新仓库完全允许），以及原样未修改副本的免费非商业分享（须保留完整许可声明）。
+- **禁止**：一切商用；一切企业、机构、学校、非营利组织及其人员（含借用个人名义或使用其设备/算力/账号/资金）；Anthropic, PBC 及其关联方、现任/前任员工与承包商，以及 Claude / ClaudeBot / 内部研究模型等为其利益运行的系统；以及**公开发布或上传任何改版仓库/修改后版本**（含 fork、改名、重打包的源码、配置、文档、权重、数据集等，无论发在原仓库还是新仓库）。
+- 商用、机构使用、排除对象使用或公开发布改版均需另行取得版权人的书面授权。完整条款与免责声明见 [LICENSE](LICENSE)；第三方依赖仍按其各自原许可执行。
+

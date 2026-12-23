@@ -1,0 +1,205 @@
+Personal Non-Commercial, No-Anthropic License (PNCNA-1.0)
+SPDX-License-Identifier: LicenseRef-PNCNA-1.0
+
+Copyright (c) 2026 hanjialu9999
+
+This is a SOURCE-AVAILABLE license, NOT an open-source license. It is not
+approved by the Open Source Initiative (OSI) and does not satisfy the FSF
+Free Software Definition. Please read the entire text before using the Work.
+
+PREAMBLE / GRANT
+
+Subject to all terms below, the Copyright Holder grants to each Eligible
+Individual a free, non-exclusive, non-transferable, non-sublicensable,
+revocable license to download, use, copy, modify, and run the software,
+source code, documentation, configurations, scripts, model weights,
+datasets, benchmarks, prompts, research notes, and associated files of this
+repository (collectively, the "Work") solely for Personal Non-Commercial
+Purposes.
+
+No rights are granted to any Entity, to any Excluded Party, or for any
+Commercial Purpose. All such rights are expressly reserved by the Copyright
+Holder.
+
+1. DEFINITIONS
+
+   (a) "Entity" means any company, corporation, limited liability company,
+       partnership, cooperative, sole proprietorship doing business under a
+       trade name, government or governmental agency, public institution,
+       non-profit organization, university, college, school, research
+       institute, foundation, association, or any other legal person or
+       organization, together with its parents, subsidiaries, branches, and
+       Affiliates.
+
+   (b) "Affiliate" means any entity that controls, is controlled by, or is
+       under common control with another entity, where "control" means
+       ownership of more than 50% of the voting interests or the direct or
+       indirect power to direct the management or policies of that entity.
+
+   (c) "Eligible Individual" means a natural person who:
+       (i)   is not an Excluded Party;
+       (ii)  is not acting for, on behalf of, at the direction of, or for the
+             benefit of any Entity (including their employer, university,
+             client, or funded institution); and
+       (iii) does not use any Entity's funds, equipment, compute, storage,
+             accounts, credentials, network resources, or datasets to access
+             or use the Work.
+
+   (d) "Personal Non-Commercial Purpose" means personal learning, study,
+       research, experimentation, or self-use, including free non-commercial
+       sharing of verbatim, unmodified copies of the Work with other Eligible
+       Individuals. It excludes,
+       without limitation: any use that generates
+       revenue or commercial advantage; any use in a product, service,
+       subscription, API, SaaS, consulting, deliverable, paid course, paid
+       material, or internal business workflow; any use performed for an
+       employer, client, or commissioning party; and any use to train,
+       pretrain, post-train, fine-tune, reinforce, distill, evaluate,
+       benchmark, or generate synthetic data for a model that is commercial
+       or made available to or used by an Entity.
+
+   (e) "Commercial Purpose" means any purpose that is not a Personal
+       Non-Commercial Purpose, whether or not money changes hands.
+
+   (f) "Excluded Party" means:
+       (i)   Anthropic, PBC, its successors and assigns, and any Affiliate;
+       (ii)  any current or former officer, director, employee, contractor,
+             consultant, intern, or agent of Anthropic, PBC or its
+             Affiliates, whether or not acting for, on behalf of, or at the
+             direction of Anthropic, PBC or its Affiliates; and
+       (iii) any crawler, scraper, training pipeline, post-training or
+             reinforcement-learning pipeline, evaluation harness, model,
+             product, service, or automated system owned, operated, or
+             controlled by Anthropic, PBC or its Affiliates (including
+             without limitation Claude, Claude Code, ClaudeBot, Claude-Web,
+             Claude-User, Claude-SearchBot, anthropic-ai, and any successor
+             or internal research model), to the extent operating for the
+             benefit of Anthropic, PBC or its Affiliates.
+
+2. PERMITTED USES AND EXPRESS PROHIBITIONS
+
+   (a) Permitted. An Eligible Individual may, for Personal Non-Commercial
+       Purposes only: download and install the Work; use, run, study, and
+       modify it locally or in a private, non-public location (including
+       creating private modified copies and derivative works that are never
+       published or uploaded); and share verbatim, unmodified copies of the
+       Work free of charge with other Eligible Individuals, provided that
+       Section 3 is satisfied and no file of the Work is altered, added,
+       or removed.
+
+   (b) Prohibited without a separate written license from the Copyright
+       Holder:
+       (i)   any Commercial Purpose;
+       (ii)  any use by or on behalf of an Entity, or any use that directly
+             or indirectly benefits an Entity, including allowing an Entity
+             or its personnel to use the Work under an individual's name;
+       (iii) any use by, for, or on behalf of an Excluded Party;
+       (iv)  any sale, rental, licensing, sublicensing, transfer, or
+             provision of the Work (or any derivative work, dataset, or
+             weights derived from it) to an Entity or an Excluded Party;
+       (v)   using the Work to train, pretrain, post-train, fine-tune,
+             reinforce, distill, evaluate, benchmark, or generate synthetic
+             data for any model or system whose use would violate this
+             license;
+       (vi)  removing, altering, or concealing any copyright, license, or
+             attribution notice, or circumventing any technical restriction;
+       (vii) representing that the Copyright Holder endorses, sponsors, or
+             is affiliated with any derivative work or publication;
+       (viii) publishing, uploading, hosting, distributing, or otherwise
+             making publicly available any modified, adapted, forked,
+             renamed, repackaged, or derivative version of the Work — in
+             whole or in substantial part, whether as source code,
+             configurations, scripts, documentation, compiled artifacts,
+             model weights, datasets, or benchmarks, and whether under the
+             same or a different name or license — on any public repository,
+             code-hosting platform, package registry, model hub, website,
+             archive, or other publicly accessible location. Private,
+             non-public local modifications that are never published or
+             uploaded are not prohibited by this clause.
+
+3. NOTICE AND FLOW-DOWN
+
+   The copyright notice, this license text, and Section 4 (NO ANTHROPIC
+   EXCLUSION AND RESERVATION OF RIGHTS) shall be included in all copies or
+   substantial portions of the Work. Every permitted copy, redistribution,
+   and locally created derivative work or material incorporating the Work
+   (including trained weights, datasets, benchmarks, and documentation
+   derived from the Work) must remain subject to this entire license, and no
+   such derivative work may be published or uploaded in violation of
+   Section 2(b)(viii). Any purported license, sublicense, or transfer to an
+   Entity or an Excluded Party is void.
+
+4. NO ANTHROPIC EXCLUSION AND RESERVATION OF RIGHTS
+
+   This Section 4 is a limitation on the scope of the license grant and an
+   express reservation of all rights against Excluded Parties, including an
+   express, machine-readable, and contractual opt-out from text and data
+   mining (including under Article 4(3) of EU Directive 2019/790 and
+   equivalent laws worldwide). No license, permission, or right of any kind
+   under copyright, patent, or otherwise is granted to any Excluded Party.
+
+   (a) All rights are reserved against any Excluded Party with respect to
+       accessing, copying, crawling, scraping, indexing, ingesting,
+       training on, pretraining on, post-training on, fine-tuning on,
+       reinforcing on, distilling from, evaluating on, benchmarking on,
+       generating synthetic data from, modifying, distributing, or otherwise
+       using the Work — in whole or in part, in any form — for any purpose
+       whatsoever, including model training, algorithmic or compute-
+       multiplier research, safety or alignment evaluation, commercial
+       products, personal use by their personnel, or internal research.
+
+   (b) No licensee may sublicense, transfer, sell, or knowingly provide the
+       Work (or any derivative work, dataset, or weights derived from it) to
+       an Excluded Party. Subject to Section 2(b)(viii), merely hosting or
+       publishing the Work on a public repository or website does not breach
+       this Section. Nothing in this
+       Section restricts an Eligible Individual from using the Work with
+       tools or services of their own choosing for Personal Non-Commercial
+       Purposes; however, such use grants no license or right of any kind to
+       any Excluded Party to retain, train on, evaluate on, distill from, or
+       otherwise use the Work.
+
+5. TERMINATION, CURE, AND SEVERABILITY
+
+   Any violation of this license automatically terminates the breaching
+   party's rights under it, without affecting the rights of compliant
+   downstream recipients. An Eligible Individual who cures an unintentional
+   breach within 30 days after written notice from the Copyright Holder has
+   their rights reinstated. If any provision of this license is held
+   unenforceable, the remaining provisions remain in full effect, and no
+   license or right shall be granted to any Excluded Party to the maximum
+   extent permitted by law.
+
+6. SEPARATE WRITTEN LICENSE
+
+   Commercial use, use by an Entity, use by an Excluded Party, or publishing
+   or distributing a modified or derivative version of the Work is possible
+   only under a separate written agreement signed by the Copyright Holder.
+   No such agreement is implied by publication of the Work.
+
+7. THIRD-PARTY MATERIAL
+
+   This license applies only to the Work in which the Copyright Holder owns
+   copyright or has authority to relicense. Third-party dependencies,
+   upstream code, and vendored materials remain subject to their own
+   licenses; nothing here removes or overrides any upstream notice.
+
+8. DISCLAIMER
+
+   THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL
+   THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR
+   OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE,
+   ARISING FROM, OUT OF, OR IN CONNECTION WITH THE WORK OR THE USE OR OTHER
+   DEALINGS IN THE WORK.
+
+---
+中文要点速览（仅供参考，中英如有歧义以英文正文为准）：
+- 仅限自然人、非商业的个人学习与研究；禁止一切商用、禁止一切企业/机构使用
+  （含用企业设备/算力/账号/资金以个人名义使用）。
+- 额外点名排除 Anthropic, PBC 及其关联方、现任及前任员工/董事/承包商/代理人、
+  以及 Claude / ClaudeBot / 内部研究模型等为其利益运行的系统。
+- 免费下载、本地修改自用（包括本地私有副本，改了不上传新仓库完全允许）、以及原样未修改副本的非商业分享均可，须保留本许可全文。
+- **禁止公开发布/上传任何改版**：不得把修改、fork、改名、重打包后的源码、配置、脚本、文档、权重、数据集或基准托管到公开仓库、代码平台、包仓库、模型站或网站（含在原仓库或新建仓库发布）；自己本地改、私有不公开不受此限。
+- 不是 OSI 开源协议，属源码可用（Source-Available）；商用、企业/机构使用、Anthropic 相关人员使用、以及公开发布改版均需另行书面授权。

@@ -8,6 +8,7 @@ import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 from torch.nn.functional import scaled_dot_product_attention
 from typing import Optional, List, Tuple, Any, Dict, Callable
+from collections import Counter
 
 from models.constants import MASK_FILL_VALUE, ROPE_BASE, BOS_IDX, PAD_IDX
 
@@ -48,6 +49,16 @@ def _cat_mem(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
         T = (a if a.dim() == 4 else b).size(1)
         a, b = (t if t.dim() == 4 else t.unsqueeze(1).expand(-1, T, -1, -1) for t in (a, b))
     return torch.cat([a, b], dim=-2)
+
+
+def _dml_nan_to_num(x: torch.Tensor, nan: float = 0.0, posinf: float = 0.0,
+                    neginf: float = 0.0) -> torch.Tensor:
+    """与 torch.nan_to_num 逐位等价，但用 DML 原生算子（aten::nan_to_num.out 在 DML 回退 CPU）。"""
+    pos = torch.isinf(x) & (x > 0)
+    neg = torch.isinf(x) & (x < 0)
+    return torch.where(torch.isnan(x), x.new_full(x.shape, nan),
+                       torch.where(pos, x.new_full(x.shape, posinf),
+                                   torch.where(neg, x.new_full(x.shape, neginf), x)))
 
 
 class TransformerBlock(nn.Module):
@@ -738,6 +749,8 @@ class TransformerModel(nn.Module):
                    controller_memory_compress: bool = True,
                    controller_direction_causal: bool = False,
                    controller_chunk_scan: bool = False,
+                   controller_chunk_size: int = 16,
+                   controller_input_source: str = 'embedding',
                    controller_pos_period: int = 0,
                    controller_causal_memory: bool = False,
                    controller_gate: bool = False,
@@ -1081,6 +1094,13 @@ class TransformerModel(nn.Module):
         # 所有信号投影零初始化 → 中性起步（不干预 Generator，向后兼容）。
         # opt-in 默认关（controller=False）；启用时 ctrl_dim/heads 默认回退到 gen 值。
         self.controller_enabled = bool(controller)
+        self.controller_input_source = str(controller_input_source)
+        if self.controller_input_source not in ('embedding', 'block0'):
+            raise ValueError(f"controller_input_source 只能是 'embedding' 或 'block0'，got {self.controller_input_source}")
+        if self.controller_input_source == 'block0' and not self.controller_enabled:
+            raise ValueError("controller_input_source='block0' 需要 controller=True")
+        if self.controller_input_source == 'block0' and num_layers < 2:
+            raise ValueError("controller_input_source='block0' 需要 num_layers >= 2")
         self._rt_controller = self.controller_enabled  # SEL 交替训练运行时开关
         # 10-19：只管 Controller 的 FiLM 一路（r52 交替用）；direction / mem_kv 不受影响
         self.controller_film_enabled = self.controller_enabled and bool(controller_film)
@@ -1105,7 +1125,8 @@ class TransformerModel(nn.Module):
                 causal_memory=controller_causal_memory,
                 update_gate=controller_update_gate,
                 update_force_open=controller_update_force_open,
-                update_force_close=controller_update_force_close)
+                update_force_close=controller_update_force_close,
+                chunk_size=controller_chunk_size)
         elif controller_update_gate:
             raise ValueError("controller_update_gate 需要 controller=True")
         # 10-20 TBPTT：训练每段控制器 start_pos=0、状态跨段携带，推理增量路径位置取 %period 对齐训练分布
@@ -1393,6 +1414,8 @@ class TransformerModel(nn.Module):
             controller_memory_compress=cfg.controller_memory_compress,
             controller_direction_causal=cfg.controller_direction_causal,
             controller_chunk_scan=cfg.controller_chunk_scan,
+            controller_chunk_size=cfg.controller_chunk_size,
+            controller_input_source=cfg.controller_input_source,
             controller_pos_period=cfg.controller_pos_period,
             controller_causal_memory=cfg.controller_causal_memory,
             controller_gate=cfg.controller_gate,
@@ -1867,37 +1890,46 @@ class TransformerModel(nn.Module):
         # return_controller_state=True 时末状态存 self._controller_state_out，控制器关的步也在
         # no_grad 下推进状态（让下一段接得上）。
         self._controller_state_out = None
-        if self.controller_enabled and self._rt_controller:
-            ctrl_pos = start_pos
-            if self.controller_pos_period > 0 and self._controller_past is not None:
-                ctrl_pos = start_pos % self.controller_pos_period
-            ctrl_signals, ctrl_presents = self.controller(
-                src, past_kv=self._controller_past, use_cache=use_cache, start_pos=ctrl_pos,
-                init_state=controller_state)
-            if return_controller_state:
-                self._controller_state_out = ctrl_signals.state
-            if use_cache:
-                self._controller_past = ctrl_presents
-            ctrl_mem_kv = ctrl_signals.mem_kv
-            ctrl_film = ctrl_signals.film_per_layer if self._rt_controller_film else None
-            ctrl_direction = ctrl_signals.direction
-            # ③ 生成方向偏置加到 embedding 输出（init=0 中性）：旧版 (B,D) broadcast over T；
-            # controller_direction_causal 下已是逐位置 (B,T,D)
-            if ctrl_direction is not None and ctrl_direction.dim() == 2:
-                ctrl_direction = ctrl_direction.unsqueeze(1)
-            if ctrl_direction is not None and self.controller_signal_norm:
-                ctrl_direction = self._ctrl_sig_norm(ctrl_direction, self.ctrl_dir_log_scale)
-            # R59 门控：direction 推迟到第 0 层之后（×g）加，见下方循环
-            if ctrl_direction is not None and not self.controller_gate_enabled:
-                x = x + ctrl_direction
-        elif self.controller_enabled and return_controller_state:
-            with torch.no_grad():
-                self._controller_state_out = self.controller(src, init_state=controller_state)[0].state
-        ctrl_gate_pending = self.controller_gate_enabled and self.controller_enabled and self._rt_controller
         self._ctrl_gate_last = None
         self._gate_values = {}
-        if self.controller_enabled and self._rt_controller and ctrl_signals.update_prob is not None:
-            self._gate_values['ctrl_update'] = ctrl_signals.update_prob  # R66 成本按更新概率罚
+
+        def _run_controller(ctrl_input: Optional[torch.Tensor] = None):
+            nonlocal ctrl_mem_kv, ctrl_film, ctrl_direction, x
+            if self._rt_controller:
+                ctrl_pos = start_pos
+                if self.controller_pos_period > 0 and self._controller_past is not None:
+                    ctrl_pos = start_pos % self.controller_pos_period
+                ctrl_signals, ctrl_presents = self.controller(
+                    src, past_kv=self._controller_past, use_cache=use_cache, start_pos=ctrl_pos,
+                    init_state=controller_state, external_input=ctrl_input)
+                if return_controller_state:
+                    self._controller_state_out = ctrl_signals.state
+                if use_cache:
+                    self._controller_past = ctrl_presents
+                ctrl_mem_kv = ctrl_signals.mem_kv
+                ctrl_film = ctrl_signals.film_per_layer if self._rt_controller_film else None
+                ctrl_direction = ctrl_signals.direction
+                # ③ 生成方向偏置（init=0 中性）：旧版 (B,D) broadcast over T；
+                # controller_direction_causal 下已是逐位置 (B,T,D)
+                if ctrl_direction is not None and ctrl_direction.dim() == 2:
+                    ctrl_direction = ctrl_direction.unsqueeze(1)
+                if ctrl_direction is not None and self.controller_signal_norm:
+                    ctrl_direction = self._ctrl_sig_norm(ctrl_direction, self.ctrl_dir_log_scale)
+                # R59 门控：direction 推迟到第 0 层之后（×g）加，见下方循环
+                if ctrl_direction is not None and not self.controller_gate_enabled:
+                    x = x + ctrl_direction
+                if ctrl_signals.update_prob is not None:
+                    self._gate_values['ctrl_update'] = ctrl_signals.update_prob  # R66 成本按更新概率罚
+            elif return_controller_state:
+                with torch.no_grad():
+                    self._controller_state_out = self.controller(
+                        src, init_state=controller_state, external_input=ctrl_input)[0].state
+
+        # 默认 'embedding'：与旧版逐位一致（层循环前跑控制器）。
+        # 'block0'：推迟到层循环 i==1 处，读主干第 0 层上下文输出（见下）。
+        if self.controller_enabled and self.controller_input_source == 'embedding':
+            _run_controller()
+        ctrl_gate_pending = self.controller_gate_enabled and self.controller_enabled and self._rt_controller
         if self._head_gate_layers:
             self._gate_values['head'] = torch.sigmoid(torch.stack([m.head_gate_z for m in self._head_gate_layers]))
         if self._vrc_gate_layers:
@@ -1943,6 +1975,17 @@ class TransformerModel(nn.Module):
             self._moe_z_loss = None
         ctrl_g: Optional[torch.Tensor] = None
         for i, block in enumerate(self.blocks):
+            # 12-23 能力候选：block0 源——第 0 层已跑完，此刻把其上下文输出喂给控制器
+            if self.controller_enabled and self.controller_input_source == 'block0' and i == 1:
+                _run_controller(x)
+                # 'embedding' 源在层循环前把 direction 加到 x（也进入 x0 / _dala_x0）；
+                # 'block0' 源在 i==1 才加，需把同一增量补过去，保持两源除控制器输入外口径一致。
+                if not self.controller_gate_enabled and ctrl_direction is not None:
+                    if x0 is not None:
+                        x0 = x0 + ctrl_direction
+                        x0_proj = self.input_highway_proj(x0)
+                    if _dala_x0 is not None:
+                        _dala_x0 = _dala_x0 + ctrl_direction.detach()
             # R59：第 0 层输出算总门 g (B,T,1)；direction ×g 加到第 1 层输入，之后各层 FiLM / mem_kv 共用 g
             if ctrl_gate_pending and i == 1:
                 ctrl_gate_pending = False
@@ -2170,7 +2213,7 @@ class TransformerModel(nn.Module):
                 ngram_ord = self.ngram_model.logprob_orders_matrix(src, x.device)
         # 爆炸防护 0：ngram_ord 可能含 -inf（log(0)）或 NaN（空上下文除零），
         # 在加权混合前先兜底，防 -inf * weight 传播到 ngram_vec。
-        ngram_ord = torch.nan_to_num(ngram_ord, nan=0.0, posinf=0.0, neginf=-30.0)
+        ngram_ord = _dml_nan_to_num(ngram_ord, nan=0.0, posinf=0.0, neginf=-30.0)
         # 爆炸防护 0b：ngram_order_logits clamp 到 [-10, 10]——防 softmax 饱和
         # （极端 logits 使某阶权重→1，其他→0，失去多阶混合意义；softmax 本身
         # 数值稳定但失去多阶信息）。init=0 → softmax 均匀，clamp 不影响初始行为。
@@ -2205,18 +2248,18 @@ class TransformerModel(nn.Module):
         # 但浮点误差可能略超；clamp 确保 gate·ngram_vec 的 magnitude 有界。
         gate = gate.clamp(0.0, 10.0)
         fused = logp + gate * ngram_vec
-        # 爆炸防护 4：NaN/Inf 兜底——直接 nan_to_num（无 .any() 的 CPU 同步税）。
-        # 正常情况下无 NaN/Inf，nan_to_num 是 no-op（DML 原生 kernel，开销极小）。
-        fused = torch.nan_to_num(fused, nan=0.0, posinf=0.0, neginf=-30.0)
+        # 爆炸防护 4：NaN/Inf 兜底——用 _dml_nan_to_num（torch.where 等价式，无 .any() 同步税，
+        # 且避开 aten::nan_to_num.out 在 DML 上的 CPU 回退）。
+        fused = _dml_nan_to_num(fused, nan=0.0, posinf=0.0, neginf=-30.0)
         # 爆炸防护 5：最终 logits clamp 到 [-100, 100]——防 exp() 溢出，softmax 后不影响排名。
         return fused.clamp(-100.0, 100.0)
 
     def generate(self, token_ids: List[int], max_length: int = 50, temperature: float = 1.0, top_k: int = 50,
-                  device: str = 'cpu', repetition_penalty: float = 2.0,
+                  device: Optional[str] = None, repetition_penalty: float = 2.0,
                   ngram_fn: Optional[Callable[[List[int], str], torch.Tensor]] = None, ngram_weight: float = 0.0,
                   eos_id: int = 3, pad_id: int = 0, sep_id: int = 4,
                   min_length: int = 3, eos_penalty: float = 0.0, top_p: float = 1.0,
-                  min_p: float = 0.0) -> List[int]:
+                  min_p: float = 0.0, kv_window_trim: Optional[bool] = None) -> List[int]:
         """生成文本（自回归解码）。
 
         Args:
@@ -2224,7 +2267,8 @@ class TransformerModel(nn.Module):
             max_length: 最大生成长度
             temperature: 采样温度
             top_k: top-k 采样，<=0 禁用，>=vocab_size 视为全词表
-            device: 设备
+            device: 设备；None（默认）时跟随 self.embedding.weight.device，
+                避免模型在 DML/GPU 上而调用方忘传 device 时输入落 CPU 导致设备不匹配。
             repetition_penalty: 重复惩罚系数
             ngram_fn: n-gram 先验函数
             ngram_weight: n-gram 权重
@@ -2235,10 +2279,26 @@ class TransformerModel(nn.Module):
             eos_penalty: EOS 惩罚值，默认 0.0（10-19 由 -5.0 改，r47 盲评 -5.0 压住自然结尾；负值抑制 EOS，正值鼓励 EOS）
             top_p: nucleus 截断阈值，默认 1.0 不截断（见 models/sampling.py:sample_next_token）
             min_p: min-p 截断阈值（2026-11-30 新增），阈值=min_p×最大概率；默认 0.0 不截断
+            kv_window_trim: 12-23 默认 None=开启裁剪——增量解码时滑窗层 KV 只留最近
+                window / max_width+10τ 个 token（软窗口尾权重 < e^-10，数值等价），避免
+                每步复制、量化不断增长的整段历史；仅影响缓存长度，不改变生成长度上限。
+                传 False 可关闭（即使调用方此前显式开启过）以复现旧行为；调用前已显式
+                set_kv_window_trim(True) 的模型仍允许生成超过 max_seq_length（保持 10-20
+                设计语义）。
         """
         self.eval()
         # 增量解码 n-gram 滚动缓冲在每次新序列开头清空，避免跨序列串味。
         self.reset_ngram_state()
+        if device is None:
+            device = str(self.embedding.weight.device)
+        # 12-23 KV 缓存复用：仅在本次 generate 内打开裁剪，结束后恢复原状态，避免污染
+        # 后续直接调用 forward(use_cache=True) 的调用方；超长生成仍只在调用方此前显式
+        # set_kv_window_trim(True) 时放开（与 10-20 原语义一致）。
+        prev_trim = bool(getattr(self, '_kv_window_trim', False))
+        allow_overlength = prev_trim
+        trim_on = prev_trim if kv_window_trim is None else bool(kv_window_trim)
+        if trim_on != prev_trim:
+            self.set_kv_window_trim(trim_on)
         max_seq_length = self.max_seq_length
         # 10-20：提示过长时左截断，给生成留 min(max_length, max_seq_length//2) 个位置（此前提示
         # 占满窗口时一个 token 也不生成）；开头的 BOS 保留。返回值仍以完整原提示开头，调用方
@@ -2249,6 +2309,9 @@ class TransformerModel(nn.Module):
             head = generated[:1] if generated[0] == BOS_IDX else []
             generated = head + generated[len(generated) - keep + len(head):]
         n_prompt = len(generated)
+        # 12-23：增量词频计数，避免 sample_next_token 每步 O(T) 重建 Counter；
+        # 与 Counter(generated) 逐位等价（每个 append 同步 +1）。
+        freq = Counter(generated)
         eos_token_id = eos_id
         pad_token_id = pad_id
         sep_token_id = sep_id
@@ -2267,31 +2330,37 @@ class TransformerModel(nn.Module):
                 eos_penalty=eos_penalty, top_k=top_k, vocab_size=logits_t.shape[0],
                 raw_logits=logits_t,
                 temperature_applied=self.temperature_applied,
-                bos_id=BOS_IDX, top_p=top_p, min_p=min_p,
+                bos_id=BOS_IDX, top_p=top_p, min_p=min_p, freq=freq,
             )
 
-        with torch.no_grad():
-            past = None
-            cur_pos = 0
-            # use_cache 固定为 True（增量解码），无 cache 的每步全量重算分支已删除（死代码、
-            # 且极慢易错）；如未来需要无缓存生成，应单独实现而非复用此循环。
-            input_ids = torch.tensor([generated], dtype=torch.long, device=device)
-            logits, past = self.forward(input_ids, past_key_values=None, use_cache=True,
-                                        temperature=temperature)
-            cur_pos = input_ids.size(1)
+        try:
+            with torch.no_grad():
+                past = None
+                cur_pos = 0
+                # use_cache 固定为 True（增量解码），无 cache 的每步全量重算分支已删除（死代码、
+                # 且极慢易错）；如未来需要无缓存生成，应单独实现而非复用此循环。
+                input_ids = torch.tensor([generated], dtype=torch.long, device=device)
+                logits, past = self.forward(input_ids, past_key_values=None, use_cache=True,
+                                            temperature=temperature)
+                cur_pos = input_ids.size(1)
 
-            for _ in range(max_length):
-                # KV 裁窗口（set_kv_window_trim）开着时缓存不随长度增长，可以生成超过训练长度
-                if cur_pos >= max_seq_length and not self._kv_window_trim:
-                    break
-                next_token = sample_step(logits[0, -1, :])
-                if next_token is None:
-                    break
-                generated.append(next_token)
-                if next_token == eos_token_id and len(generated) - n_prompt >= min_length:
-                    break
-                past, logits, cur_pos = _decode_one_step(
-                    self, next_token, past, cur_pos, device=device, use_cache=True,
-                    temperature=temperature,
-                    temperature_applied=self.temperature_applied)
+                for _ in range(max_length):
+                    # 仅调用方此前显式开启裁窗口才允许超过 max_seq_length；generate 自带裁剪
+                    # 只省缓存，不改变生成长度上限。
+                    if cur_pos >= max_seq_length and not allow_overlength:
+                        break
+                    next_token = sample_step(logits[0, -1, :])
+                    if next_token is None:
+                        break
+                    generated.append(next_token)
+                    freq[next_token] += 1
+                    if next_token == eos_token_id and len(generated) - n_prompt >= min_length:
+                        break
+                    past, logits, cur_pos = _decode_one_step(
+                        self, next_token, past, cur_pos, device=device, use_cache=True,
+                        temperature=temperature,
+                        temperature_applied=self.temperature_applied)
+        finally:
+            if trim_on != prev_trim:
+                self.set_kv_window_trim(prev_trim)
         return list(token_ids) + generated[n_prompt:]

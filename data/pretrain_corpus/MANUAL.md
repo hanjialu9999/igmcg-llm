@@ -1,5 +1,7 @@
 # 中英文预训练数据 — 手动收集指南
 
+> **2026-12-23 注**：当前主线配置 `configs/config_train_8k_r101a.yaml` 使用 `data/pretrain_corpus/merged_288k_enprose.txt`（`vocab_size: 12000`、`max_seq_length: 256`）；下文流程与 `pretrain.yaml` 默认语料 `merged.txt` 仍适用于规范默认配置。
+
 ## 推荐策略
 
 ```

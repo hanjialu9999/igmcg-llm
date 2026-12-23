@@ -232,6 +232,8 @@ def _generate_candidates_batch(model, ids, temps, max_length, top_k, rep_penalty
     已完成候选喂 pad 占位以保持 batch 对齐。"""
     N = len(temps)
     generated = [list(ids) for _ in range(N)]
+    # 12-23：与 model.generate 一致的增量词频计数（避免每步 O(T) 重建 Counter）
+    freqs = [Counter(ids) for _ in range(N)]
     done = [False] * N
     # IGMCG 2.0：直觉向量透传到 model.forward，广播到 batch 维 (N,7)
     intu_batch = None
@@ -256,8 +258,9 @@ def _generate_candidates_batch(model, ids, temps, max_length, top_k, rep_penalty
         for step in range(max_length):
             if all(done):
                 break
-            # KV 裁窗口（set_kv_window_trim）开着时缓存不随长度增长，可以生成超过训练长度
-            if len(generated[0]) >= model.max_seq_length and not getattr(model, '_kv_window_trim', False):
+            # 12-23：仅调用方此前显式开启裁窗口时才允许超过训练长度；CLI 默认开的裁剪
+            # 只省缓存，不改变生成长度上限（与 TransformerModel.generate 口径一致）。
+            if len(generated[0]) >= model.max_seq_length and not getattr(model, '_allow_overlength_generation', False):
                 break
             nt = []
             for n in range(N):
@@ -274,6 +277,7 @@ def _generate_candidates_batch(model, ids, temps, max_length, top_k, rep_penalty
                     raw_logits=logits[n, -1, :],
                     temperature_applied=_temp_applied,
                     bos_id=bos_id,
+                    freq=freqs[n],
                 )
                 if tok is None:
                     # 低置信提前终止：填 pad 占位保持 batch 对齐并标记完成
@@ -293,6 +297,7 @@ def _generate_candidates_batch(model, ids, temps, max_length, top_k, rep_penalty
             for n in range(N):
                 if not done[n]:
                     generated[n].append(nt[n])
+                    freqs[n][nt[n]] += 1
                     if nt[n] == eos_id and len(generated[n]) - len(ids) >= min_length:
                         done[n] = True
 
@@ -514,7 +519,9 @@ def main():
                              '只切层内运行时开关，model_config 默认值与 checkpoint 不动')
     parser.add_argument('--igmcg-rep-w', type=float, default=2.5,
                         help='IGMCG 重复惩罚权重')
-    
+    parser.add_argument('--kv-window-trim', choices=['on', 'off'], default='on',
+                        help='12-23 增量解码滑窗层 KV 裁窗口（默认 on：缓存不随长度增长、省内存与每步拷贝；off 复现旧行为）')
+
     args = parser.parse_args()
 
     # CPU 生成时限制线程数以降功耗（单流自回归解码对线程数不敏感，省电明显）
@@ -550,6 +557,16 @@ def main():
     dir_on = apply_controller_direction(model, args.controller_direction == 'on')
     print(f"Controller direction = {'on' if dir_on else 'off'}"
           f"（--controller-direction {args.controller_direction}）")
+
+    # KV 裁窗口（12-23）：生成入口默认 on——滑窗层 present 只保留 window / max_width+10τ 个
+    # token（软窗口尾权重 < e^-10），避免每步对整段历史做 cat / 反量化 / 掩码构建。
+    # 记录调用方先前显式设置的状态，以保留"显式 set_kv_window_trim(True) 可超训练长度生成"的语义。
+    allow_overlength = bool(getattr(model, '_kv_window_trim', False)) and args.kv_window_trim == 'on'
+    if hasattr(model, 'set_kv_window_trim'):  # 测试桩可能为纯 object，不支持模型方法
+        model._allow_overlength_generation = allow_overlength
+        kv_trim_layers = model.set_kv_window_trim(args.kv_window_trim == 'on')
+        print(f"KV 裁窗口 = {'on' if args.kv_window_trim == 'on' else 'off'}"
+              f"（生效 {kv_trim_layers} 层，--kv-window-trim {args.kv_window_trim}）")
 
     # 推理精度：bf16 在支持的 CPU/CUDA 上约 1.5~1.8x 提速，且质量基本无损（此机实测困惑度更优）
     # 注意：torch 2.4.1 无 torch.cpu.get_cpu_capability()（该 API 在更新版本才存在），

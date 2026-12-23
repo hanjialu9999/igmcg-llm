@@ -1,0 +1,141 @@
+# 【R99A，12-22】= r88a + 数据侧单变量：英文散文密度加倍（等行数/等长度/位置对齐，只换 train_file）。
+# 【R88A，11-29】= r80b + data.tokenizer_pretok 1→3 单变量（重开分词线：恢复大小写/英文空格；历史 r53/r54 在 24k 因中文掉点弃用，288k 底座重验）。其余数据/结构/超参全同 r80b。
+# 【R80B，11-28】= r80a + 训练数据再翻倍（merged_144k 144000行 → merged_288k 288000行）。单变量只有数据规模，chunks/steps/结构/超参全不变。r80a 加数据文本质量全面第一，验证放大收益是否延续。
+# 单变量：只换 data.train_file；chunks 上限仍 48600（同算力 8100 步、每步 1536 token），
+# 结构/超参/controller 全不变。验证：控制器结构搜索已冻结（r78b/r78c/r79a 均未超 r77s），
+# 转向数据规模方向；历史 r57 从 24k→72k 中文明显变好，这是 72k 之后首次放大。
+# 语料口径：merged.txt 前 144000 行，CRLF→LF（仅行尾），已逐字节验证前 72000 行复现 merged_72k.txt。
+# 【R77S，11-26】= r65b + 词向量白占修正（model.trim_vocab_to_actual: true）。
+# 用户 11-26：「省参数先做最容易最有效的，然后复杂的以后实验」。
+# 本配置只改 embedding / tied output_head 的构造口径：12000 -> 实际词表 11510，
+# 省 490×256≈0.125M 参数；不改数据、不改主干结构、不改训练超参。
+# base R65b = r65 但软窗口初值 32（attn_window 32）。用户「那有没有办法省更多，一会试试初始改32的窗口看变化」
+# 【R63，10-20】= r61 + data.drop_mojibake（切分后从 train/val 滤掉 GBK 误读乱码行，词表也不收；models/data_utils.py is_mojibake）。用户「那后面直接弄乱码过滤版不就行」；词表/验证集随过滤变，val 不可直接比
+# 【R61，10-20】= r60 + controller_gate_hard（门前向只取 0/1：训练 Gumbel-sigmoid 采样 + 直通梯度，评测 z>0；关时记忆列 logits −30）+ controller_signal_norm（direction、FiLM γ/β 逐位置 RMS 归一后乘可学标量 init 0.1）。起因：r59 门均值 0.0167、153393/153600 位置 <0.1，信号 RMS 放大 ×6.7–13.6 抵消门（尺度简并），门没学会择时。用户选「硬开关＋信号定模长」
+# 【R60，10-20】= r59 + 门成本罚 gate_cost_lambda=0.03（loss 加 λ·0.37·mean(g)，只进反向）。λ 定法：门全开的罚 λ·0.37≈0.011 ≈ r58 长距评测控制器开-关总差 0.0124（baselines/pack_20261005/r58_longrange.json）。用户「能不能按生成的复杂度加一点惩罚或奖励来让模型更有选择性的开关控制器」
+# 【R59，10-20】= r58 + controller_gate（每位置一个总门 g=sigmoid(w·第0层输出+b)，w=b=0 起步 g=0.5；direction 改加在第 1 层输入 ×g，FiLM γ/β ×g，第 1 层起记忆列 logits + log g）。用户「比如加一个让模型自己可以学要不要开启控制器，不过这个应该需要让主干学」；门值来源用户选「第 0 层输出」
+# 【R58，10-20】= r57 + 上下文 256（model/data max_seq_length 64→256）+ 主干滑动窗口 attn_window 64（Controller 看全 256）；bs 24→6、块上限 194400→48600（仍 8100 步、每步 1536 token），val 块 2400→600（同 token 数）。用户「那改256，能不能让模型只有64的滑动窗口来生成字，控制器看全部来影响生成呢」
+# 【R57，10-20】= r56 原样，只把数据换成 merged.txt 前 72000 行、块上限 64800 → 194400，仍 1 epoch（10-20 用户选「加数据到 72000 行」；词表/验证集随数据变，val 不可直接比）
+# 【R47，10-19】= r45 + qk_norm 按步交替（可插拔交替候选 A 类，AGENT_MEMORY.md 10-06 夜候选清单）
+# 【R45，10-06】= r44 + Controller 按步交替（enhancement_schedule 一步开一步关；主模型学会不靠 Controller 也能用）
+# 【R44，10-06】= r43 + H3 ALiBi 距离扣记忆列（alibi_mem_offset）+ VRC 安全造核（value_relative_safe_pow），两项都要重训
+# R43：r42 + data.pack + H1/H2 因果化 + Controller chunk_wy（r42 / r43 保持旧行为不动）
+# R42 Controller/Generator 双模型编排训练配置（8000 行）
+# Controller: 1 层 GatedDeltaNet（线性复杂度，DML 甜点：2 层减速 7x 换 val 仅差 0.013），3 类控制信号（mem_kv/FiLM/direction）
+model:
+  vocab_size: 12000
+  trim_vocab_to_actual: true      # 11-26 省参数：非 resume 时按 len(vocab) 构造 embedding（实际 11510，省 490 行）
+  embedding_dim: 256
+  num_heads: 8
+  num_layers: 4
+  hidden_dim: 512
+  max_seq_length: 256
+  dropout: 0
+  tie_weights: true
+  gradient_checkpointing: false
+  rope_base: 10000.0
+  rope_max_len: 4096
+  mask_fill_value: -1e9
+  layer_plan: "attn,attn,attn,attn"
+  ssm_d_state: 16
+  ssm_d_inner_factor: 1
+  ssm_dt_rank: null
+  ssm_conv_kernel: 3
+  ssm_dt_proj_bias_init: 0.1
+  ssm_a_log_init_range: [-1, 1]
+  ssm_D_init: 1.0
+  attn_window: 32              # R58：主干只看最近 64；R65B：软窗口初值 32
+  attn_soft_window: true         # R65：滑窗层改可学软边窗口（每头 w=exp(log_soft_w)，mixers.py enable_soft_window）
+  attn_soft_window_tau: 4.0      # R65：软边宽 τ（token）
+  attn_soft_window_jitter: 0.25  # R65：训练时每层每次前向 w 乘 U(0.75, 1.25)，评测不抖；用户「可学滑动窗口有时候也能加上随机变小或变大一点」
+  attn_rel_bias: false
+  alibi: true
+  alibi_mem_offset: true         # 10-06 H3：ALiBi 距离扣掉 Controller 记忆列（r43 平移 4 列）
+  mixer: "attn"
+  char_merge: true
+  char_merge_kernel: 3
+  char_merge_dropout: 0.0
+  char_merge_incremental_buffer: true  # 增量读取用真实前 pad 个输入（59448a1，免重训；关 = 增量比 prefix 高 0.103）
+  rope_dim_fraction: 0.5
+  output_gate: true
+  zero_centered_norm: true
+  fuse_swiglu: true
+  yarn_scale: 2.0
+  yarn_beta: 0.1
+  yarn_orig_max_seq_length: 0
+  intra_hybrid_rope: true
+  intra_hybrid_ratio: 0.5
+  head_temp: true
+  value_relative_coding: true
+  value_relative_safe_pow: true  # 10-06：VRC 核纯连乘构造（R40 修 DML `base**exp` broadcast bug；r43 关 = DML 上走 N6 坏路径）
+  value_relative_matmul: true    # 10-05：VRC 卷积改 Toeplitz matmul（免重训，数值等价；r42 保持 conv1d）
+  gpas: true
+  gpas_alpha_init: 0.5
+  alibi_learnable: true
+  # R42: Controller/Generator 双模型编排
+  controller: true
+  controller_dim: 0              # 0 → 用 embedding_dim（256，共享投影最省）
+  controller_heads: 0            # 0 → 用 num_heads（8）
+  controller_layers: 1           # 轻量决策器（1 层 GatedDeltaNet，降内存防 DML 碎片化）
+  controller_mem_slots: 4        # 压缩记忆槽数 M
+  controller_direction: true     # ③ 生成方向偏置
+  controller_film: true          # ② FiLM per-layer 调制
+  controller_memory_compress: true  # ① 压缩记忆 mem_kv
+  controller_direction_causal: true  # H1：direction 改逐位置前缀均值（旧 = 整段均值，漏未来）
+  controller_causal_memory: true     # H2：mem_kv 逐位置读 S_t（旧 = 整段末态，漏未来）
+  controller_chunk_scan: true        # ④：Controller GDN 改教科书 delta rule + C=16 分块
+  controller_gate: true             # R59：主干第 0 层输出算总门，三路信号共用（transformer.py controller_gate_proj）
+  controller_gate_hard: true        # R61：硬开关（transformer.py controller_gate_hard）
+  controller_signal_norm: true      # R61：信号定模长（transformer.py _ctrl_sig_norm）
+
+training:
+  gate_cost_lambda: 0.03         # R60：门成本罚系数（train.py gate_cost_lambda；单价 controller_gate_cost=0.37）
+  batch_size: 6                  # R58：24→6，块长 4 倍，每步 token 数不变
+  epochs: 1                      # 10-05 用户定：测试一律 1 epoch（旧值 3）
+  learning_rate: 3.0e-3
+  nan_guard: true               # 10-20：非有限梯度跳过更新 + 首次存 nan_dump.pt（首跑第 ~489 步 NaN）
+  optimizer: adamw
+  weight_decay: 0.0
+  gradient_clip: 1.0
+  warmup_steps: 10
+  early_stop_patience: 9999
+  label_smoothing: 0.0
+  cpu_threads: 4
+  checkpoint_percents: [0.25, 0.5, 0.8]
+  precision: "fp32"
+  grad_accum_steps: 1
+  eta_min: 0.0
+  lr_schedule: "wsd"
+  wsd_decay_frac: 0.1
+  compile: false
+  # 小提速开关（2026-09-29，默认关 = 保持既有数值路径）
+  # 注：use_foreach_optimizer 已于 2026-09-29 撤销——torch 默认 foreach=None 即自动探测，
+  #     DML 已选中快路径，开关零收益且显式 false 反而慢 40%，详见 scripts/train.py 注释。
+  use_foreach_norm_clip: false   # 梯度总范数改 torch._foreach_norm（实测 14.83→8.16 ms/步，−45.0%）
+  # R42: 三阶段训练——前 30% epoch 关 Controller（Generator warmup），之后开启
+  # R47：4 段循环——controller 同 r45 一步开一步关，qk_norm 两步开两步关（错开，四种组合都有；其余缺省补 True）；validate 仍全开
+  enhancement_schedule:
+    - {controller: true, qk_norm: true}
+    - {controller: false, qk_norm: true}
+    - {controller: true, qk_norm: false}
+    - {controller: false, qk_norm: false}
+  controller_warmup_frac: 0.0    # 旧值 0.3；epochs=1 时进度恒 0，留 0.3 会让 Controller 全程关（scripts/train.py:461、:815）
+
+data:
+  train_file: "data/pretrain_corpus/merged_288k_enmix.txt"   # R80B：merged.txt 前 288000 行（r80a 的 144000 行再翻倍）
+  vocab_size: 12000
+  max_seq_length: 256
+  num_workers: 0
+  test_split: 0.1
+  pack: true                     # 同 config_train_8k_pack.yaml
+  pack_max_train_chunks: 48600   # R58：= 8100 步 × bs6（块长 4 倍，总 token 同 r57）
+  pack_max_val_chunks: 600       # R58：块长 4 倍，同 token 数
+  drop_mojibake: true           # R63：滤乱码行（data_utils.is_mojibake）
+  tokenizer_pretok: 3           # R88A：分词修复第3版（保留大小写/ASCII词间空格），历史 r54 用法；恢复英文大小写与空格
+
+paths:
+  checkpoint_dir: "checkpoints_train_8k_r99a"
+  log_dir: "logs_train_8k_r99a"
+
+device: "auto"
+seed: 42

@@ -460,8 +460,8 @@ class BaseTokenizer:
         """单字阶段若超过 vocab_size，按出现频次保留高频单字。
 
         注意：本方法当前无调用点（train() 通过 letter_cap + 写入时 len 守卫控制上限）。
-        保留以备未来需要显式截断时使用，但已知 bug：截断后 idx2word 未同步更新，
-        复用前需修复 idx2word 重建。
+        保留以备未来需要显式截断时使用；12-23 核对：末尾已同步重建 idx2word（:471），
+        旧注释所称「截断后 idx2word 未同步」已不成立。
         """
         if len(self.word2idx) <= self.vocab_size:
             return
